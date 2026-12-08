@@ -15,7 +15,7 @@ Steps (12):
    8. qn_ids       assign_stable_qn_ids.py
    9. export       export_any_level.py all
   10. upload       upload_any_level.py all --workers 6
-  11. chapters     generate_chapters_data_all.py
+  11. chapters     generate_chapters_data.py (Drive tree + Neon subtopics)
   12. chapters_up  upload_chapters_data.py
 
 Behaviour:
@@ -160,7 +160,7 @@ STEPS = [
     ("upload",      "Upload JSON to Drive",
      "upload.upload_any_level", ["all", "--workers", "6"],    1800),
     ("chapters",    "Generate chapters-data",
-     "export.generate_chapters_data_all", [],                  300),
+     "export.generate_chapters_data", [],                      300),
     ("chapters_up", "Upload chapters-data",
      "upload.upload_chapters_data", [],                        300),
 ]

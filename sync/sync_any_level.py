@@ -1,7 +1,33 @@
 """
-sync_any_level.py  (v6.1)
--------------------------
+sync_any_level.py  (v7)
+-----------------------
 Robust incremental Google Drive → Neon sync.
+
+Changes in v7 — ONE source folder, per-level subfolders:
+  • Every level is read from its own subfolder of the uniform layer
+    (DRIVE_TARGET_ID, 13rZVtUQ-yiJqWKAfogdV2WHfkOXSDb7Y):
+
+        <layer>/level5/<chapter>/<book>/<file>.json
+        <layer>/level7/<chapter>/<book>/<file>.json
+        <layer>/gk/<topic>/<ABHYAS|Gorkhapatra>/<file>.json
+
+    The legacy per-level roots (188sR9OY…, 1vErXjvx…, 1yQi7ms…) are no
+    longer read. Override the layer root with DRIVE_TARGET_ID.
+
+  • LAKSHYA is never ingested. A folder named "LAKSHYA" (any case) is
+    skipped at any depth, so the exametix-derived bank files never reach
+    the DB — the app gets them from lakshya_file_ids.json instead.
+
+  • Book = the Drive book folder, subtopic = the JSON file stem:
+        level5  "D Prasad" / "Sunil Shah" / "RK Shrestha"
+        level7  the same, plus "D Prasad Book 1" / "D Prasad Book 2"
+        gk      "ABHYAS" / "Gorkhapatra"
+
+  • Each gk section folder is its own DB chapter: gk/<section>/ maps to
+    chapter key 1..20 in the same order as folders in LEVEL_CONFIG below.
+    The old "General Awareness" / "Management" chapters are gone; IQ is
+    chapter 21. The iq/ subfolder is not synced: it holds only LAKSHYA
+    files and has no level row in the DB.
 
 Changes in v6.1:
   • GK: added "Current Affairs" folder mapping (was warning as unmapped).
@@ -71,6 +97,7 @@ from googleapiclient.errors import HttpError
 
 from dotenv import load_dotenv
 
+from config.settings import DRIVE_TARGET_ID
 from utils.db import connect as db_connect
 from dedupe.content_identity import (
     IDENTITY_VERSION, identity as content_identity, legacy_identity,
@@ -100,65 +127,116 @@ STRIP_IMAGES_FROM_RAW = True
 # LEVEL CONFIGURATION
 # ============================================================================
 
+# The whole uniform layer lives in ONE Drive folder:
+#
+#   <LAYER_ROOT>/level5/<chapter>/<book>/<file>.json
+#   <LAYER_ROOT>/level7/<chapter>/<book>/<file>.json
+#   <LAYER_ROOT>/gk/<topic>/<ABHYAS|Gorkhapatra>/<file>.json
+#
+# Nothing outside it is read. `subroot` is the level's folder inside it.
+LAYER_ROOT = DRIVE_TARGET_ID
+
+# Folders that are never read from, at any depth. LAKSHYA holds the
+# exametix-derived bank; those files are handed to the app through
+# lakshya_file_ids.json, so ingesting them here would duplicate questions.
+NEVER_FETCH_FOLDERS = {"lakshya"}
+
 LEVEL_CONFIG = {
 
     "level5": {
-        "root": "188sR9OY8GO1ukjSaUWPaaAB4l3Fq0-Ck",
+        # level5/<chapter>/<book>/*.json   (no LAKSHYA folder for level5)
+        "subroot": "level5",
         "folder_map": {
             "Surveying":                           "1",
-            "Construction Material":               "2",
-            "Mechanics of material and structure": "3",
+            "Construction Materials":              "2",
+            "Mechanics of Materials and Structures": "3",
             "Hydraulics":                          "4",
             "Soil Mechanics":                      "5",
             "Structural Design":                   "6",
-            "Building Construction Tech":          "7",
-            "Water and Sanitation":                "8",
-            "Irrigation":                          "9",
-            "Highway":                             "10",
-            "Estimating":                          "11",
-            "C. management":                       "12",
-            "airport":                             "13",
+            "Building Construction Technology":    "7",
+            "Water Supply and Sanitation":         "8",
+            "Irrigation Engineering":              "9",
+            "Highway Engineering":                 "10",
+            "Estimating and Costing":              "11",
+            "Construction Management":             "12",
+            "Airport Engineering":                 "13",
+        },
+        "default_book": "DPARSAD",       # only for JSON sitting loose in a chapter
+        "use_subfolder_as_book": True,   # book folder = book
+        "use_file_as_book":      False,
+        "root_file_map": {},
+    },
+
+    "level7": {
+        # level7/<chapter>/<book>/*.json   (LAKSHYA skipped)
+        "subroot": "level7",
+        "folder_map": {
+            "Structural Engineering":  "1",
+            "Engineering Survey":      "2",
+            "Construction Materials":  "3",
+            "Concrete Technology":     "4",
+            "Geotechnical Engineering": "5",
+            "Construction Management":  "6",
+            "Estimating and Costing":   "7",
+            "Engineering Drawing":      "8",
+            "Engineering Economics":    "9",
+            "Professional Practices":   "10",
         },
         "default_book": "DPARSAD",
-        "use_subfolder_as_book": True,   # subfolder = book
-        "use_file_as_book":      False,  # direct files → default_book
+        "use_subfolder_as_book": True,
+        "use_file_as_book":      False,
         "root_file_map": {},
     },
 
     "gk": {
-        "root": "1yQi7msSeY_4032n0XRJ8MFTtZeuHe8y2",
+        # gk/<section>/<ABHYAS|Gorkhapatra>/*.json   (LAKSHYA skipped)
+        #
+        # One DB chapter per gk section, keys 1..20:
+        #   "1"  Civil Service Act and Regulations
+        #   ...
+        #   "20" Government Planning Budgeting and Accounting
+        #   "21" IQ (no Drive files yet)
+        # Created by scripts/merge_gk_sections.py.
+        "subroot": "gk",
         "folder_map": {
-            # Chapter folders now live directly under the GK root.
-            # Inside each chapter folder, JSON files may be:
-            #   • directly inside        → file stem becomes its own book
-            #   • inside a subfolder    → subfolder name becomes the book,
-            #                             file stem is the subtopic
-            "chapter 1: gk":         "1",
-            "CHAPTER 2: MANAGEMENT": "2",
-            "chapter 3: iq":         "3",
-            "Current Affairs":       "1",
+            "Civil Service Act and Regulations":             "1",
+            "Constitution of Nepal":                         "2",
+            "Corruption Prevention Act":                     "3",
+            "Current Periodic Plan of Nepal":                "4",
+            "Functional Scope of Public Services":           "5",
+            "Geographical Diversity and Climate":            "6",
+            "Local Government Operation Act":                "7",
+            "Major Events and Current Affairs":              "8",
+            "Major Natural Resources of Nepal":              "9",
+            "Modern History of Nepal":                       "10",
+            "Physical Socio-Cultural and Economic Geography": "11",
+            "Public Procurement Act 2063":                   "12",
+            "Public Service Charter":                        "13",
+            "Sudurpaschim Special":                          "14",
+            "Sustainable Development and Climate Change":    "15",
+            "UNO SAARC BIMSTEC":                             "16",
+            "Concept Objective and Public Policy":           "17",
+            "Fundamentals of Management":                    "18",
+            "Governance System and Government":              "19",
+            "Government Planning Budgeting and Accounting":  "20",
         },
-        "default_book": "GATE",          # unused when use_file_as_book=True
-        "use_subfolder_as_book": True,   # subfolder = book
-        "use_file_as_book":      True,   # GK: file stem = book for direct files
-        "root_file_map": {},             # all files now inside chapter folders
+        "default_book": "ABHYAS",        # only for JSON sitting loose in a topic
+        "use_subfolder_as_book": True,   # ABHYAS / Gorkhapatra = book
+        "use_file_as_book":      False,
+        "root_file_map": {},
     },
 
-    "level7": {
-        "root": "1vErXjvx2PAy7Q0d0mvYWCGuKjED42fwF",
-        "folder_map": {
-            "structtture":            "1",
-            "survey":                 "2",
-            "C  material":            "3",
-            "concrete":               "4",
-            "geotech":                "5",
-            "construction managment": "6",
-            "ESTIMATE":               "7",
-            "drawing":                "8",
-            "economics":              "9",
-            "EPP":                    "10",
-        },
-        "default_book": "DPARSAD",
+    "iq": {
+        # iq/<chapter>/<book>/*.json
+        #
+        # Only used by the chapters-data generator (export/generate_chapters_data)
+        # so the layer's iq/ folder can contribute books. There is no `iq` row
+        # in levels, and `sync_any_level all` does not sync it: its folder holds
+        # LAKSHYA only today, which is never fetched. Chapter keys fall back to
+        # the Drive folder name until rows exist.
+        "subroot": "iq",
+        "folder_map": {},
+        "default_book": "ABHYAS",
         "use_subfolder_as_book": True,
         "use_file_as_book":      False,
         "root_file_map": {},
@@ -266,6 +344,11 @@ def list_children(drive, folder_id):
     return items
 
 
+def is_never_fetch(folder_name):
+    """LAKSHYA (and anything else in NEVER_FETCH_FOLDERS) is ignored."""
+    return norm_name(folder_name) in NEVER_FETCH_FOLDERS
+
+
 def walk_json_recursive(drive, folder_id, prefix="", depth=0):
     if depth > MAX_WALK_DEPTH:
         print(f"    [WARN] max walk depth {MAX_WALK_DEPTH} reached at "
@@ -274,6 +357,9 @@ def walk_json_recursive(drive, folder_id, prefix="", depth=0):
 
     for item in list_children(drive, folder_id):
         if is_folder(item):
+            if is_never_fetch(item["name"]):
+                print(f"        [skip] {item['name']!r} (never fetched)")
+                continue
             sub_prefix = (prefix + item["name"] + "/") if prefix \
                          else (item["name"] + "/")
             yield from walk_json_recursive(drive, item["id"], sub_prefix, depth + 1)
@@ -282,26 +368,53 @@ def walk_json_recursive(drive, folder_id, prefix="", depth=0):
             yield item, prefix + stem
 
 
+_layer_root_children = {}
+_layer_root_lock = threading.Lock()
+
+
+def layer_root_children(drive):
+    """List the layer root once per run instead of once per level."""
+    tid = threading.get_ident()
+    with _layer_root_lock:
+        if tid not in _layer_root_children:
+            _layer_root_children[tid] = list_children(drive, LAYER_ROOT)
+        return _layer_root_children[tid]
+
+
+def resolve_level_root(drive, level_key):
+    """Locate the level's subfolder inside the single layer root."""
+    cfg = LEVEL_CONFIG[level_key]
+    wanted = norm_name(cfg["subroot"])
+    print(f"    layer root {LAYER_ROOT}: looking for {cfg['subroot']!r} ...")
+    for item in layer_root_children(drive):
+        if is_folder(item) and norm_name(item["name"]) == wanted:
+            print(f"    level root: {item['name']!r} [{item['id']}]")
+            return item["id"]
+    raise SystemExit(f"ERROR {level_key}: subfolder {cfg['subroot']!r} not "
+                     f"found in layer root {LAYER_ROOT}")
+
+
 def walk_level(drive, level_key):
     """
-    Yield one dict per JSON file.
+    Yield one dict per JSON file, read only from
+    <LAYER_ROOT>/<subroot>/<chapter>/<book>/…
 
     Behaviour is driven by three per-level flags:
 
-      use_subfolder_as_book = True
-          Each subfolder inside a chapter folder becomes a `book`.
-          Subtopic is the file's relative path inside that subfolder.
-          (level5, level7, gk all use this for grouped files.)
+      use_subfolder_as_book = True  (level5, level7, gk)
+          Each subfolder inside a chapter folder becomes a `book`:
+          "D Prasad", "Sunil Shah", "RK Shrestha" for level5/level7,
+          "ABHYAS" / "Gorkhapatra" for gk. Subtopic is the file's relative
+          path inside that book folder (normally just the file stem).
 
-      use_file_as_book = True
-          Only set for GK. A direct JSON file inside a chapter folder
-          becomes its own book: book = subtopic = file stem. This is
-          what makes GK show "Constitution", "Citizen Charter", etc.
-          in the app instead of a single generic "GATE" book.
+      use_file_as_book = True  (unused now)
+          A direct JSON file becomes its own book: book = subtopic = stem.
 
-      use_file_as_book = False  (level5, level7)
-          Direct JSON files are placed under `default_book`
-          ("DPARSAD" for level5/level7), subtopic = file stem.
+      use_file_as_book = False  (all current levels)
+          A JSON sitting loose in the chapter folder is placed under
+          `default_book`, subtopic = file stem.
+
+    A folder named LAKSHYA (any case, any depth) is never read.
     """
     cfg = LEVEL_CONFIG[level_key]
     norm_folder_map = {norm_name(k): v for k, v in cfg["folder_map"].items()}
@@ -310,8 +423,8 @@ def walk_level(drive, level_key):
     use_subfolder_as_book = cfg.get("use_subfolder_as_book", True)
     use_file_as_book      = cfg.get("use_file_as_book", False)
 
-    print(f"    listing root: {cfg['root']} ...")
-    root_children = list_children(drive, cfg["root"])
+    root_id = resolve_level_root(drive, level_key)
+    root_children = list_children(drive, root_id)
 
     folders_at_root = [x for x in root_children if is_folder(x)]
     files_at_root   = [x for x in root_children if not is_folder(x)]
@@ -323,6 +436,9 @@ def walk_level(drive, level_key):
         # Chapter folder
         # ------------------------------------------------------------------
         if is_folder(item):
+            if is_never_fetch(item["name"]):
+                print(f"    [skip] {item['name']!r} (never fetched)")
+                continue
             ch_key = norm_folder_map.get(norm_name(item["name"]))
             if not ch_key:
                 print(f"    [WARN] unmapped chapter folder: {item['name']!r}")
@@ -334,7 +450,14 @@ def walk_level(drive, level_key):
             subs = list_children(drive, item["id"])
             direct = [x for x in subs
                       if not is_folder(x) and x["name"].lower().endswith(".json")]
-            subfolders = [x for x in subs if is_folder(x)]
+            subfolders = [x for x in subs
+                          if is_folder(x) and not is_never_fetch(x["name"])]
+            # LAKSHYA folders are never fetched, so there is no point walking
+            # them just to count their files: that was one Drive list call per
+            # folder per run. Report the skip and move on.
+            skipped = [x for x in subs if is_folder(x) and is_never_fetch(x["name"])]
+            for x in skipped:
+                print(f"        [skip] {x['name']!r}: not fetched")
 
             print(f"        {len(direct)} direct JSON, "
                   f"{len(subfolders)} subfolder(s)")
@@ -970,7 +1093,9 @@ def sync_level(level_key, workers=DEFAULT_WORKERS, batch_size=DEFAULT_BATCH,
 
     conn = db_connect()
     cur = conn.cursor()
-    ensure_schema(cur, conn)
+    # A dry run is read-only: no schema DDL, no writes.
+    if not dry_run:
+        ensure_schema(cur, conn)
 
     cur.execute("SELECT id FROM levels WHERE level_key = %s", (level_key,))
     row = cur.fetchone()
@@ -1096,10 +1221,13 @@ def sync_level(level_key, workers=DEFAULT_WORKERS, batch_size=DEFAULT_BATCH,
 
     # A partial listing (renamed/unmapped chapter folder, permission change,
     # depth cap, Drive hiccup) looks exactly like "everything was deleted".
-    problem = delete_guard_problem(len(deleted_refs), len(known))
-    if problem:
-        cur.close(); conn.close()
-        raise SystemExit(f"ABORT {level_key}: {problem}")
+    # A genuine reorganization always brings new files along, so only run the
+    # guard when nothing was added - that is the partial-listing signature.
+    if deleted_refs and not to_add:
+        problem = delete_guard_problem(len(deleted_refs), len(known))
+        if problem:
+            cur.close(); conn.close()
+            raise SystemExit(f"ABORT {level_key}: {problem}")
 
     for ref in deleted_refs:
         hard_delete_file(cur, ref)
