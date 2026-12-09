@@ -273,15 +273,18 @@ def main():
             live_now=cur.fetchone()[0]
             cap=max(int(os.getenv("DEDUPE_MAX_MERGES","500")),
                     int(live_now*float(os.getenv("DEDUPE_MAX_MERGE_PCT","5"))/100))
-            planned=0
+            all_plans=[]
+            total_conflicts=0
             probe_last=None
             while True:
                 probe=select_group_keys(cur,after=probe_last,limit=5000)
                 if not probe:
                     break
                 probe_last=probe[-1]
-                probe_plans,_=plan_deletions(load_groups(cur,probe))
-                planned+=len(probe_plans)
+                probe_plans,conflicts=plan_deletions(load_groups(cur,probe))
+                all_plans.extend(probe_plans)
+                total_conflicts+=conflicts
+            planned=len(all_plans)
             print(f"      Planned merges: {planned} (cap {cap})")
             if planned>cap and os.getenv("DEDUPE_ALLOW_LARGE")!="1":
                 print(f"ABORT: {planned} merges exceed the safety cap of {cap} "
@@ -289,18 +292,8 @@ def main():
                       f"--samples; if intended, re-run with DEDUPE_ALLOW_LARGE=1.")
                 conn.rollback()
                 sys.exit(3)
-            last=None
-            total_merged=total_conflicts=0
             children=discover_question_child_fks(cur)
-            while True:
-                page=select_group_keys(cur,after=last,limit=5000)
-                if not page:
-                    break
-                last=page[-1]
-                groups=load_groups(cur,page)
-                plans,conflicts=plan_deletions(groups)
-                total_conflicts+=conflicts
-                total_merged+=apply_deletions(cur,conn,plans,children)
+            total_merged=apply_deletions(cur,conn,all_plans,children)
             from dedupe.near_candidates import refresh_review_candidates
             candidates=refresh_review_candidates(cur,conn)
             conn.commit()

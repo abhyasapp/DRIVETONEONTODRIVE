@@ -202,6 +202,23 @@ if (alter && summarySql && listSql && setStatus.length === 2) {
   await rows(setStatus[1], ['open', 'rep-b']);
   const reopenedRow = (await rows(`SELECT backend_dirty FROM reported_questions WHERE id = 'rep-b'`))[0];
   check('reopening also marks the report for push-back', reopenedRow.backend_dirty === true, reopenedRow);
+
+  // batch resolve/reopen + relink + deleted/mismatch triage filters
+  const batchResolve = grab(/UPDATE reported_questions\s+SET status = 'resolved'[\s\S]*?WHERE id = ANY\(\$1::text\[\]\) RETURNING id/, 'batch resolve');
+  const batchReopen = grab(/UPDATE reported_questions\s+SET status = 'open'[\s\S]*?WHERE id = ANY\(\$1::text\[\]\) RETURNING id/, 'batch reopen');
+  const relinkSql = grab(/UPDATE reported_questions SET qid = \$1 WHERE id = \$2 RETURNING id/, 'relink');
+  if (batchResolve && batchReopen && relinkSql) {
+    const br = await rows(batchResolve, [['rep-a', 'rep-b']]);
+    check('batch resolve closes multiple reports', br.length === 2, br);
+    const bo = await rows(batchReopen, [['rep-a']]);
+    check('batch reopen reopens selected reports', bo.length === 1 && bo[0].id === 'rep-a', bo);
+
+    const mismatch = await rows(`${listSql} WHERE rq.chosen_index IS NOT NULL AND coalesce(q.correct_index, rq.correct_index) IS NOT NULL AND rq.chosen_index <> coalesce(q.correct_index, rq.correct_index)`);
+    check('mismatch triage filter catches answer disagreement', mismatch.some(r => r.report_id === 'rep-a'), mismatch);
+
+    const relinked = await rows(relinkSql, [101, 'rep-b']);
+    check('relink attaches report to target qid', relinked.length === 1 && relinked[0].id === 'rep-b', relinked);
+  }
 }
 
 if (failures.length) {

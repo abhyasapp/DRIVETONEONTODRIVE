@@ -118,15 +118,23 @@ def main():
     chapters = cur.fetchall()
 
     unclassified_id = {}
-    for ch_id, ch_key in chapters:
-        cur.execute("""
+    if chapters:
+        ch_key_by_id = {ch_id: ch_key for ch_id, ch_key in chapters}
+        inserted = execute_values(
+            cur,
+            """
             INSERT INTO subtopics (chapter_id, code, title)
-            VALUES (%s, 'mixedqn', 'Unclassified questions')
+            VALUES %s
             ON CONFLICT (chapter_id, code)
             DO UPDATE SET title = EXCLUDED.title
-            RETURNING id
-        """, (ch_id,))
-        unclassified_id[ch_key] = cur.fetchone()[0]
+            RETURNING chapter_id, id
+            """,
+            [(ch_id, "mixedqn", "Unclassified questions") for ch_id, _ in chapters],
+            template="(%s, %s, %s)",
+            fetch=True,
+        )
+        for ch_id, sub_id in inserted:
+            unclassified_id[ch_key_by_id[ch_id]] = sub_id
     conn.commit()
 
     # ---- load all real subtopics ----
@@ -217,17 +225,18 @@ def main():
                 ambiguous += 1
 
     t0 = time.time()
-    execute_values(
-        cur,
-        """
-        INSERT INTO question_subtopics
-            (question_id, subtopic_id, confidence, matched_keywords, classified_by)
-        VALUES %s
-        """,
-        rows,
-        template="(%s, %s, %s, %s, %s)",
-        page_size=1000,
-    )
+    if rows:
+        execute_values(
+            cur,
+            """
+            INSERT INTO question_subtopics
+                (question_id, subtopic_id, confidence, matched_keywords, classified_by)
+            VALUES %s
+            """,
+            rows,
+            template="(%s, %s, %s, %s, %s)",
+            page_size=1000,
+        )
     print(f"Bulk insert: {time.time()-t0:.1f}s")
 
     conn.commit()

@@ -452,7 +452,7 @@ def assign_for_level(conn, level_key: str) -> Tuple[int, int, int, int]:
     for i in range(0, len(pending), BATCH):
         batch = pending[i:i + BATCH]
         values_sql = ",".join(
-            cur.mogrify("(%s::int,%s::text)", (qid, pub)).decode() for qid, pub in batch
+            cur.mogrify("(%s::bigint,%s::text)", (qid, pub)).decode() for qid, pub in batch
         )
         cur.execute(
             "UPDATE questions q SET stable_qn_id = v.pub "

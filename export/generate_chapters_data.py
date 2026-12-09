@@ -159,15 +159,16 @@ def dedupe(items):
 # Drive
 # ---------------------------------------------------------------------------
 
-def find_subroot(drive, subroot):
+def find_subroot(drive, subroot, root_children=None):
     wanted = norm_name(subroot)
-    for item in list_children(drive, LAYER_ROOT):
+    children = root_children if root_children is not None else list_children(drive, LAYER_ROOT)
+    for item in children:
         if is_folder(item) and norm_name(item["name"]) == wanted:
             return item
     return None
 
 
-def build_drive_level(drive, level_key):
+def build_drive_level(drive, level_key, root_children=None):
     """
     Walk <layer>/<level>/ the same way the sync does and return
 
@@ -183,7 +184,7 @@ def build_drive_level(drive, level_key):
     default_book = cfg.get("default_book") or "ABHYAS"
     use_subfolder_as_book = cfg.get("use_subfolder_as_book", True)
 
-    subroot = find_subroot(drive, cfg.get("subroot") or level_key)
+    subroot = find_subroot(drive, cfg.get("subroot") or level_key, root_children=root_children)
     if subroot is None:
         print(f"  [WARN] {level_key}: folder {cfg.get('subroot') or level_key!r} "
               f"not found in the layer - level will have no books")
@@ -260,23 +261,13 @@ def load_db(cur):
         JOIN subtopics s ON s.id = ef.subtopic_id
         JOIN chapters c  ON c.id = s.chapter_id
         JOIN levels l    ON l.id = c.level_id
-        WHERE s.code <> 'mixedqn'
         ORDER BY ef.part_number
     """)
     for lv, ch, code, part, fid in cur.fetchall():
-        db["classified"].setdefault((lv, ch, code), []).append((part, fid))
-
-    cur.execute("""
-        SELECT l.level_key, c.chapter_key, ef.part_number, ef.drive_file_id
-        FROM export_files ef
-        JOIN subtopics s ON s.id = ef.subtopic_id
-        JOIN chapters c  ON c.id = s.chapter_id
-        JOIN levels l    ON l.id = c.level_id
-        WHERE s.code = 'mixedqn'
-        ORDER BY ef.part_number
-    """)
-    for lv, ch, part, fid in cur.fetchall():
-        db["mixed"].setdefault((lv, ch), []).append((part, fid))
+        if code == "mixedqn":
+            db["mixed"].setdefault((lv, ch), []).append((part, fid))
+        else:
+            db["classified"].setdefault((lv, ch, code), []).append((part, fid))
 
     return db
 
@@ -293,13 +284,14 @@ def build(level_keys, use_drive):
     conn.close()
 
     drive = make_drive() if use_drive else None
+    root_children = list_children(drive, LAYER_ROOT) if drive is not None else None
 
     CH_NAMES, LEVEL_LABELS, DRIVE, SUB_KINDS = {}, {}, {}, {}
     unmapped_all = {}
 
     for level_key in level_keys:
         drive_chapters, unmapped = (({}, []) if drive is None
-                                    else build_drive_level(drive, level_key))
+                                    else build_drive_level(drive, level_key, root_children=root_children))
         unmapped_all[level_key] = unmapped
 
         LEVEL_LABELS[level_key] = (db["labels"].get(level_key)

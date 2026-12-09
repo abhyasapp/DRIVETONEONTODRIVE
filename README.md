@@ -13,16 +13,16 @@ once that file reaches Neon, without editing the backend watermark. The retry is
 bounded per run (`--backlog-limit`, default 100) and respects `--level`.
 
 ```
+.github/workflows/ci.yml              offline tests (pyflakes, unittest, PGlite SQL, JS parity) on every PR
 .github/workflows/daily_pipeline.yml   CI schedule + manual run
 .github/workflows/apply_admin_corrections.yml  qn-id corrections from the backend, applied + published
-.github/actions/                       shared setup (python deps, credential files) for both workflows
+.github/actions/                       shared setup (python deps, credential files) for workflows
 apps_script/ reference copy of the backend's admin-reports module + the contract
-pipeline/run_pipeline.py               orchestrator (retries, timeouts, exit codes)
+pipeline/    run_pipeline.py (orchestrator), requirements.txt, run_daily.cmd
 sync/        sync_any_level, apply_corrections, sync_reports, admin_apply
-utils/       migrate (versioned schema), db, drive_auth, backend (one client for the backend), common (retry, hashes), admin_sql (self-installing SQL functions)
+migrations/  versioned Postgres schema migrations (applied by utils.migrate)
 dedupe/      dedupe_exact (pipeline), near_candidates (fuzzy review queue),
              content_identity, merge_questions, source_aliases
-             the old v4 CSV exporter was removed (see git history)
              scope: duplicates are grouped per CHAPTER (same identity_key
              inside one chapter), never across chapters/levels.
              policy: every copy that agrees with a sibling is merged, even
@@ -38,7 +38,8 @@ classify/    classify_any_level (keywords), classify_with_gemini (LLM)
              scores once, by the specificity of the phrase that contains it.
              The LLM step runs with --retry-deferred, so a question deferred
              during an outage is retried instead of staying in mixedqn forever.
-export/      export_any_level, generate_chapters_data_all, assign_stable_qn_ids
+export/      export_any_level, generate_chapters_data (+ compatibility shim
+             generate_chapters_data_all), assign_stable_qn_ids
              every exported question carries `id` = questions.id, so reports
              and corrections stay stable even when parts are renumbered, and
              `public_qn` = the readable stable id (LCCCSSSFQQQQ). The `qn_ids`
@@ -53,23 +54,28 @@ upload/      upload_any_level, upload_chapters_data
              local file cannot be mapped to a DB subtopic, so good Drive
              files are never trashed on a partial/late classification.
              failures: any level or file error makes the script exit non-zero.
-utils/       db.py (Neon retry), drive_auth.py (OAuth), extract_token.py
+utils/       migrate (versioned schema), db (Neon retry), drive_auth (OAuth),
+             backend (HTTP client), common (retry, hashes), admin_sql (helpers),
+             extract_token
 config/      settings.py (Drive parent, paths) + keyword JSONs
-review/      dashboard.py + duplicate_reviews.py  (local admin reviewer)
-             index.html + admin_functions.sql + identity.js  (hosted console)
+review/      dashboard.py + dashboard.html + duplicate_reviews.py (local reviewer)
+             admin_functions.sql + identity.js + sqlsplit.js (used by console)
+index.html   hosted admin console (static SPA; server.js serves it locally)
+scripts/     one-off maintenance scripts (e.g. merge_gk_sections.py)
 tools/       cleanup_drive, near_duplicates.sql   (manual helpers)
 tests/       smoke.py + unittest suites        (offline, run in CI)
-             node suites: identity parity (no deps), admin SQL, reported SQL
+             node suites: identity parity, apps script, admin SQL, reported SQL
              (the SQL suites need PGlite: npm install --no-save @electric-sql/pglite)
              all of them run in CI before the pipeline starts
 RUNBOOK.md   what to do when a run fails, how to re-run, routine care
+SECRETS.md   GitHub Actions secrets setup and token extraction
 bootstrap/   one-time scripts for building a new database (not used by the pipeline)
 ```
 
 ## Run
 
 ```bash
-pip install -r requirements.txt
+pip install -r pipeline/requirements.txt
 python tests/smoke.py                          # offline sanity check
 python -m pipeline.run_pipeline --list         # step names
 python -m pipeline.run_pipeline --dry-run
@@ -120,8 +126,8 @@ backend-triggered workflow all call the same SQL function. Both the numeric `que
 to the surviving question.
 
 - **Console** — Questions tab -> *Correct by qn id* -> edit -> Save. Saving is
-  one atomic call to `abhyas_apply_correction(...)` (click *Install merge
-  functions* once after pulling this version; the console prompts for it).
+  one atomic call to `abhyas_apply_correction(...)` (click *Install / refresh
+  helpers* once after pulling this version; the console prompts when outdated).
 - **SQL** — `SELECT abhyas_apply_correction(ref, question, options::jsonb,
   correct_index, explanation, identity_key, source_identity, quality,
   source_location, source_number, note, actor)`; identity keys come from
@@ -220,14 +226,22 @@ from your browser.
   pairs with its own counts — `221 pending · 92 can merge now · 129 need an edit` — so
   one chapter can be finished before moving on; the queue filter (all / answers agree /
   conflicts only) then narrows that chapter further.
-- **Questions** — search, filter (unanswered / duplicate members / human-corrected), edit, delete.
+- **Questions** — search (including exact DB id), filter (level, chapter,
+  unanswered / duplicate members / human-corrected), sort, edit with live
+  report-impact preview, delete, inspect **Recent corrections** (filter/note
+  search/CSV export/undo), and triage **Incoming correction backlog** items.
+- **Reported** — triage student reports with Snapshot-vs-Live diffs, filter by
+  link health or triage state, relink orphaned reports via merge history
+  (`dedup_deletions`), prefill fixes from a student's chosen answer, batch
+  resolve/reopen, and run **Reconcile corrected**.
 - **Pipeline history** — the six most recent workflow runs with result and duration, plus a
   link to the full run log and the `pipeline-logs-<run_id>` artifact (7-day retention).
 
-One-time setup per database: paste the Neon connection string, then **Install merge
-functions**. That creates the audit tables (`dedup_deletions`, `dedupe_source_tombstones`,
-`dedupe_review_candidates`) plus the `*_admin` SQL helpers. The string is kept in
-`sessionStorage` only — never in git, localStorage or a URL — and is wiped by
+One-time setup per database: paste the Neon connection string, then **Install / refresh
+helpers** (`node server.js` also serves the console locally on port 3000). That
+creates the audit tables (`dedup_deletions`, `dedupe_source_tombstones`,
+`dedupe_review_candidates`) plus the `abhyas_*` SQL helpers. The string is kept
+in `sessionStorage` only — never in git, localStorage or a URL — and is wiped by
 **Disconnect** or closing the tab.
 
 Safety built into `review/admin_functions.sql` (enforced in Postgres, not the page):
@@ -263,7 +277,9 @@ Console checks (Node, no database server needed — PGlite is a WASM Postgres):
 
 ```bash
 node tests/test_console_identity.mjs   # JS identity == Python identity (126 vectors)
-node tests/test_admin_sql.mjs          # SQL helpers + every console query on real Postgres
+node tests/test_apps_script.mjs        # Apps Script contract checks
+node tests/test_admin_sql.mjs          # SQL helpers + console queries on PGlite
+node tests/test_reported_sql.mjs       # Reported triage + reconciliation SQL on PGlite
 ```
 
 Notes: use a Neon role scoped to this one database — anyone holding the string can read

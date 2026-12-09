@@ -207,6 +207,11 @@ def merge_question_rows(cur, keeper_id, duplicate_id, *, reason="exact",
             WHERE status='pending' AND (q1_id=%s OR q2_id=%s)""",
             (duplicate_id,duplicate_id))
 
+    cur.execute("SELECT to_regclass('reported_questions')")
+    if cur.fetchone()[0]:
+        cur.execute("UPDATE reported_questions SET qid=%s WHERE qid=%s",
+                    (keeper_id, duplicate_id))
+
     sig = signature or "manual"
     duplicate = by_id[duplicate_id]
     cur.execute("""

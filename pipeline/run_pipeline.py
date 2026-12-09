@@ -66,6 +66,22 @@ os.makedirs(LOG_DIR, exist_ok=True)
 LOG_FILE = os.path.join(LOG_DIR, f"pipeline_{date.today().isoformat()}.log")
 
 
+def prune_old_logs(log_dir=LOG_DIR, keep_days=30):
+    cutoff = time.time() - keep_days * 86400
+    try:
+        for name in os.listdir(log_dir):
+            if not (name.startswith("pipeline_") and name.endswith(".log")):
+                continue
+            path = os.path.join(log_dir, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 # ════════════════════════════════════════════════════════════════════════
 # Python interpreter
 # ════════════════════════════════════════════════════════════════════════
@@ -764,6 +780,7 @@ def main():
                 print(f"  {' + '.join(names)}   (parallel)")
         return
 
+    prune_old_logs()
     with open(LOG_FILE, "a", encoding="utf-8") as fh:
         log(fh, "=" * 66)
         log(fh, f"Pipeline start -- {datetime.now():%Y-%m-%d %H:%M:%S}")

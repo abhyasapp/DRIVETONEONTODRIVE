@@ -433,6 +433,12 @@ BEGIN
          WHERE status = 'pending' AND (q1_id = p_duplicate OR q2_id = p_duplicate);
     END IF;
 
+    IF to_regclass('reported_questions') IS NOT NULL THEN
+        UPDATE reported_questions
+           SET qid = p_keeper
+         WHERE qid = p_duplicate;
+    END IF;
+
     DELETE FROM questions WHERE id = p_duplicate;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'question % was not deleted', p_duplicate;
@@ -826,20 +832,33 @@ LANGUAGE plpgsql AS $fn$
 DECLARE
     v_ids text[];
 BEGIN
-    WITH RECURSIVE fam(root, id) AS (
-        SELECT q.id, q.id FROM questions q
+    WITH RECURSIVE links AS (
+        SELECT c.canonical_id AS parent_id, c.id AS child_id
+          FROM questions c
+         WHERE c.canonical_id IS NOT NULL
+        UNION
+        SELECT d.canonical_id AS parent_id, d.deleted_id AS child_id
+          FROM dedup_deletions d
+    ), fam(root, id, depth) AS (
+        SELECT q.id, q.id, 0
+          FROM questions q
          WHERE q.canonical_id IS NULL
            AND (p_qids IS NULL OR q.id = ANY (p_qids))
         UNION ALL
-        SELECT f.root, c.id FROM questions c JOIN fam f ON c.canonical_id = f.id
+        SELECT f.root, l.child_id, f.depth + 1
+          FROM links l
+          JOIN fam f ON l.parent_id = f.id
+         WHERE f.depth < 10
+           AND l.child_id <> l.parent_id
     ), hit AS (
-        SELECT rq.id AS report_id, f.root
+        SELECT DISTINCT ON (rq.id) rq.id AS report_id, f.root
           FROM reported_questions rq
           JOIN fam f ON f.id = rq.qid
           JOIN questions q ON q.id = f.root
          WHERE rq.status IS DISTINCT FROM 'resolved'
            AND q.corrected_at IS NOT NULL
            AND (rq.reported_at IS NULL OR q.corrected_at >= rq.reported_at)
+         ORDER BY rq.id, f.depth ASC
     ), upd AS (
         UPDATE reported_questions rq
            SET status = 'resolved', resolved_at = now(), resolved_by = p_actor,
@@ -861,7 +880,7 @@ END
 $fn$;
 
 -- Resolve a reference to the LIVE question row: numeric id, or public qn id
--- (case-insensitive), following canonical_id hops left by merges.
+-- (case-insensitive), following canonical_id or dedup_deletions hops left by merges.
 CREATE OR REPLACE FUNCTION abhyas_resolve_question(p_ref text)
 RETURNS TABLE (question_id bigint, requested_id bigint, hops int)
 LANGUAGE plpgsql STABLE AS $fn$
@@ -883,7 +902,18 @@ BEGIN
     v_cur := v_start;
     LOOP
         SELECT q.canonical_id INTO v_canon FROM questions q WHERE q.id = v_cur;
-        IF NOT FOUND THEN RETURN; END IF;
+        IF NOT FOUND THEN
+            SELECT d.canonical_id INTO v_canon
+              FROM dedup_deletions d
+             WHERE d.deleted_id = v_cur
+             ORDER BY d.id DESC
+             LIMIT 1;
+            IF NOT FOUND OR v_canon IS NULL THEN RETURN; END IF;
+            v_cur := v_canon;
+            v_hops := v_hops + 1;
+            IF v_hops > 10 THEN RETURN; END IF;
+            CONTINUE;
+        END IF;
         EXIT WHEN v_canon IS NULL;
         v_cur := v_canon;
         v_hops := v_hops + 1;

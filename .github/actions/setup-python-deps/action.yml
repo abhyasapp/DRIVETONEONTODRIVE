@@ -1,5 +1,5 @@
 name: Set up Python and dependencies
-description: Python 3.11 with pip cache, plus requirements.txt.
+description: Python 3.11 with pip cache, plus pipeline/requirements.txt.
 runs:
   using: composite
   steps:
@@ -7,7 +7,8 @@ runs:
       with:
         python-version: '3.11'
         cache: pip
+        cache-dependency-path: pipeline/requirements.txt
     - shell: bash
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        pip install -r pipeline/requirements.txt

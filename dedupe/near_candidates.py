@@ -88,13 +88,12 @@ def find_candidate_pairs(rows, *, min_stem=MIN_STEM_SCORE,
             per_question[left_id].append(candidate)
             per_question[right_id].append(candidate)
 
-        kept = set()
+        kept = {}
         for pairs in per_question.values():
             pairs.sort(key=lambda p: (-(p[3] + p[4]) / 2, -p[3], p[1], p[2]))
-            kept.update((p[1], p[2]) for p in pairs[:MAX_CANDIDATES_PER_QUESTION])
-        for left_id, right_id in kept:
-            left, right = by_id[left_id], by_id[right_id]
-            stem_score, options_score = score_candidate(left, right)
+            for p in pairs[:MAX_CANDIDATES_PER_QUESTION]:
+                kept[(p[1], p[2])] = p
+        for (left_id, right_id), (_ch, _l, _r, stem_score, options_score) in kept.items():
             found[(left_id, right_id)] = (
                 chapter_id, left_id, right_id, round(stem_score, 2),
                 round(options_score, 2),

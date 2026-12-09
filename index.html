@@ -127,6 +127,14 @@
     .opt .tag{float:right;margin-left:10px;font-size:11px;color:var(--muted)}
     .opt .tag.right{color:var(--green)}.opt .tag.wrong{color:var(--yellow)}
     .button.tiny{padding:5px 11px;font-size:13px;border-radius:8px}
+    .rep-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+    .rep-top input[type=checkbox],.rep-select-all input[type=checkbox]{width:16px;height:16px;accent-color:#4d83e0;cursor:pointer}
+    .diff-box{margin-top:10px;padding:9px 11px;border-radius:9px;background:#0b1422;border:1px solid var(--line);font-size:13px}
+    .diff-box .diff-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:4px}
+    .backlog-card{border-top:1px solid var(--line);padding:10px 0}
+    .backlog-card:first-child{border-top:0}
+    .corr-row{border-top:1px solid var(--line);padding:10px 0}
+    .corr-row:first-child{border-top:0}
     .def-card{background:#0f1a2b;border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:10px}
     .def-card:hover{border-color:#33507a}
     .def-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px}
@@ -286,22 +294,43 @@
         <button class="button primary" id="qnOpen">Open &amp; correct</button>
         <span class="status" id="qnStatus"></span>
       </div>
-      <details id="corrHistory" style="margin-bottom:14px">
+      <details id="corrHistory" style="margin-bottom:12px">
         <summary class="muted" style="cursor:pointer">Recent corrections (undo)</summary>
-        <div class="row" style="margin:8px 0;gap:8px">
-          <button class="button ghost" id="corrExport">Export corrections (CSV)</button>
-          <span class="muted">Includes Drive file id, question id, before→after text and answer.</span>
+        <div class="filterbar" style="margin:8px 0">
+          <input class="grow" id="corrSearch" type="text" placeholder="Filter by qn id, note, or text" aria-label="Filter corrections">
+          <select id="corrFilter" aria-label="Correction state">
+            <option value="">All corrections</option>
+            <option value="active">Active only</option>
+            <option value="reverted">Undone only</option>
+          </select>
+          <button class="button ghost tiny" id="corrRefresh">Refresh</button>
+          <button class="button ghost tiny" id="corrExport">Export CSV</button>
         </div>
         <div id="corrList" class="muted" style="margin-top:8px">Open to load.</div>
       </details>
-      <div class="row" style="margin-bottom:14px">
-        <input class="grow" id="qSearch" type="text" placeholder="Search question text" aria-label="Search question text">
+      <details id="backlogPanel" style="margin-bottom:14px">
+        <summary class="muted" style="cursor:pointer">Incoming correction backlog <span class="chip" id="backlogCountChip" hidden>0</span></summary>
+        <div class="row" style="margin:8px 0;gap:8px;justify-content:space-between">
+          <span class="muted">App corrections that could not be auto-matched during sync.</span>
+          <button class="button ghost tiny" id="backlogRefresh">Refresh</button>
+        </div>
+        <div id="backlogList" class="muted" style="margin-top:8px">Open to load.</div>
+      </details>
+      <div class="filterbar" style="margin-top:0">
+        <input class="grow" id="qSearch" type="text" placeholder="Search question text or qn id" aria-label="Search question text">
         <select id="qLevel" aria-label="Level"><option value="">All levels</option></select>
+        <select id="qChapter" aria-label="Chapter"><option value="">All chapters</option></select>
         <select id="qOnly" aria-label="Filter">
           <option value="">Everything</option>
           <option value="unanswered">Unanswered</option>
           <option value="dupes">Duplicate members</option>
           <option value="corrected">Human-corrected</option>
+        </select>
+        <select id="qSort" aria-label="Sort questions">
+          <option value="new">Newest first</option>
+          <option value="old">Oldest first</option>
+          <option value="quality">Lowest quality</option>
+          <option value="corrected">Recently corrected</option>
         </select>
         <button class="button ghost" id="qClear">Clear filters</button>
       </div>
@@ -330,8 +359,15 @@
         <select id="rSection" aria-label="Filter by app section"><option value="">All sections</option></select>
         <select id="rLink" aria-label="Filter by question link">
           <option value="">All reports</option>
-          <option value="linked">Linked to a question</option>
+          <option value="linked">Linked to live question</option>
+          <option value="deleted">Deleted / missing target</option>
           <option value="unlinked">Unlinked (no qid)</option>
+        </select>
+        <select id="rTriage" aria-label="Filter by triage state">
+          <option value="">All triage states</option>
+          <option value="mismatch">User answer disagrees</option>
+          <option value="dirty">Sync pending to app</option>
+          <option value="noted">Has user note</option>
         </select>
         <select id="rSort" aria-label="Sort order">
           <option value="new">Newest first</option>
@@ -339,13 +375,26 @@
         </select>
         <button class="button ghost" id="rClear">Clear filters</button>
       </div>
-      <div class="row" style="margin-bottom:12px;gap:8px">
-        <button class="button ghost" id="rResolveAll">Resolve all open</button>
-        <button class="button ghost" id="rReopenAll">Reopen all resolved</button>
-        <button class="button ghost" id="rExport">Export this page</button>
+      <div class="row" style="margin-bottom:10px;gap:8px">
+        <button class="button primary tiny" id="rReconcile" title="Auto-close open reports whose question was already corrected after the report">Reconcile corrected</button>
+        <button class="button ghost tiny" id="rResolveAll">Resolve all open</button>
+        <button class="button ghost tiny" id="rReopenAll">Reopen all resolved</button>
+        <button class="button ghost tiny" id="rExport">Export this page</button>
+      </div>
+      <div class="status" id="rActionStatus" aria-live="polite" style="margin-bottom:8px"></div>
+      <div class="def-batch" id="rBatchBar" hidden>
+        <span class="status" id="rBatchLabel">0 selected</span>
+        <button class="button primary tiny" id="rBatchResolve">Resolve selected</button>
+        <button class="button ghost tiny" id="rBatchReopen">Reopen selected</button>
+        <button class="button ghost tiny" id="rBatchClear">Clear selection</button>
       </div>
       <div class="row" style="justify-content:space-between;margin-bottom:12px">
-        <span class="status" id="rPos">0</span>
+        <div class="row">
+          <label class="row muted rep-select-all" style="gap:6px;cursor:pointer;font-size:13px">
+            <input type="checkbox" id="rSelectAll"> Select page
+          </label>
+          <span class="status" id="rPos">0</span>
+        </div>
         <div class="row">
           <button class="button ghost" id="rPrev">‹ Prev</button>
           <button class="button ghost" id="rNext">Next ›</button>
@@ -420,6 +469,7 @@
         <div><h2 id="editorTitle">Edit question</h2><div class="muted" id="editorMeta"></div></div>
         <button class="button ghost" type="button" id="editorClose">Close</button>
       </div>
+      <div id="editorImpact" class="callout" style="margin-top:0;margin-bottom:12px" hidden></div>
       <div class="field">
         <label for="editorText">Question text</label>
         <textarea id="editorText" required></textarea>
@@ -427,15 +477,19 @@
       <div class="field">
         <label>Options <span class="muted">(select the correct one)</span></label>
         <div id="editorOptions"></div>
-        <div class="row"><button class="button ghost" type="button" id="addOption">Add option</button><span class="muted">Leave every option unselected when the answer is still unknown.</span></div>
+        <div class="row"><button class="button ghost" type="button" id="addOption">Add option</button><span class="muted" style="flex:1 1 180px;min-width:0">Leave every option unselected when the answer is still unknown.</span></div>
       </div>
       <div class="field">
         <label for="editorExplanation">Explanation</label>
         <textarea id="editorExplanation"></textarea>
       </div>
-      <label class="row" style="gap:8px;align-items:flex-start">
+      <div class="field">
+        <label for="editorNote">Correction note <span class="muted">(optional — stored in audit history)</span></label>
+        <input id="editorNote" type="text" maxlength="240" placeholder="Reason for edit (e.g. corrected option B / fixed typo)">
+      </div>
+      <label class="row" style="gap:8px;align-items:flex-start;flex-wrap:nowrap">
         <input type="checkbox" id="editorCorrection" checked>
-        <span class="muted">Record this edit as a source correction, so the next Drive sync keeps the corrected text instead of restoring the old one.</span>
+        <span class="muted" style="flex:1 1 0;min-width:0">Record this edit as a source correction, so the next Drive sync keeps the corrected text instead of restoring the old one.</span>
       </label>
       <input type="hidden" id="editorId">
       <input type="hidden" id="editorContext">
@@ -444,7 +498,7 @@
       <span class="status" id="editorStatus"></span>
       <div class="row">
         <button class="button ghost" type="button" id="editorCancel">Cancel</button>
-        <button class="button primary" type="submit" id="editorSave">Save changes</button>
+        <button class="button primary" type="submit" id="editorSave" title="Save changes (Ctrl/Cmd+Enter)">Save changes</button>
       </div>
     </div>
   </form>
@@ -482,7 +536,7 @@
   };
   const Identity = window.AbhyasIdentity;
 
-  const JSON_COLUMNS = new Set(['options', 'options_snapshot', 'matched_keywords', 'raw', 'snapshot', 'correct', 'q1_options', 'q2_options']);
+  const JSON_COLUMNS = new Set(['options', 'options_snapshot', 'matched_keywords', 'raw', 'snapshot', 'correct', 'q1_options', 'q2_options', 'correction']);
   const OPTION_COUNT = "(CASE WHEN jsonb_typeof(options) = 'array' THEN jsonb_array_length(options) ELSE 0 END)";
   const UNANSWERED = "correct_index IS NULL AND coalesce(btrim(correct_text), '') = ''";
   const UNANSWERED_Q = "q.correct_index IS NULL AND coalesce(btrim(q.correct_text), '') = ''";
@@ -497,7 +551,9 @@
     qOffset: 0,
     qSearch: '',
     qLevel: '',
-    qOnly: ''
+    qChapter: '',
+    qOnly: '',
+    qSort: 'new'
   };
 
   const status = (element, message, kind) => {
@@ -614,7 +670,13 @@
     }
     try {
       const probe = await sqlOne(`SELECT count(*)::int AS questions FROM questions WHERE canonical_id IS NULL`);
-      const helper = await sqlOne(`SELECT (to_regproc('abhyas_merge_questions') IS NOT NULL AND to_regproc('abhyas_apply_correction') IS NOT NULL) AS installed`);
+      const helper = await sqlOne(`SELECT (
+        to_regproc('abhyas_merge_questions') IS NOT NULL
+        AND to_regproc('abhyas_apply_correction') IS NOT NULL
+        AND to_regproc('abhyas_revert_correction') IS NOT NULL
+        AND to_regproc('abhyas_reconcile_reports') IS NOT NULL
+        AND to_regproc('abhyas_transfer_deferred') IS NOT NULL
+      ) AS installed`);
       state.helpers = helper.installed === true || helper.installed === 't' || helper.installed === 'true';
       sessionStorage.setItem('abhyas.dsn', dsn);
       setConnected(true);
@@ -1471,11 +1533,16 @@
     const params = [];
     if (state.qSearch) {
       params.push(`%${state.qSearch}%`);
-      where.push(`(q.question_text ILIKE $${params.length} OR coalesce(q.stable_qn_id, '') ILIKE $${params.length})`);
+      where.push(`(q.question_text ILIKE $${params.length} OR coalesce(q.stable_qn_id, '') ILIKE $${params.length} OR q.id::text = $${params.length + 1})`);
+      params.push(state.qSearch);
     }
     if (state.qLevel) {
       params.push(state.qLevel);
       where.push(`l.level_key = $${params.length}`);
+    }
+    if (state.qChapter) {
+      params.push(Number(state.qChapter));
+      where.push(`c.id = $${params.length}`);
     }
     if (state.qOnly === 'unanswered') where.push(UNANSWERED_Q);
     else if (state.qOnly === 'corrected') where.push('q.corrected_at IS NOT NULL');
@@ -1492,7 +1559,31 @@
       LEFT JOIN books b ON b.id = f.book_id
       LEFT JOIN chapters c ON c.id = b.chapter_id
       LEFT JOIN levels l ON l.id = c.level_id`;
-    return { where: where.join(' AND '), params, joins };
+    const orderBy = state.qSort === 'old' ? 'q.id ASC'
+      : state.qSort === 'quality' ? 'coalesce(q.quality_score, 0) ASC, q.id DESC'
+      : state.qSort === 'corrected' ? 'q.corrected_at DESC NULLS LAST, q.id DESC'
+      : 'q.id DESC';
+    return { where: where.join(' AND '), params, joins, orderBy };
+  }
+
+  async function loadQuestionChapters(force = false) {
+    const sel = $('#qChapter');
+    if (!force && sel.dataset.loaded) return;
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">All chapters</option>';
+    const where = state.qLevel ? 'WHERE l.level_key = $1' : '';
+    const params = state.qLevel ? [state.qLevel] : [];
+    const rows = await sql(`SELECT c.id, c.chapter_key, c.chapter_name, l.level_key
+      FROM chapters c JOIN levels l ON l.id = c.level_id
+      ${where} ORDER BY l.id, c.id`, params);
+    rows.forEach(r => {
+      const option = document.createElement('option');
+      option.value = r.id;
+      option.textContent = `${r.level_key} · ${r.chapter_key || ''} ${r.chapter_name || ''}`.trim();
+      sel.appendChild(option);
+    });
+    if (prev && rows.some(r => String(r.id) === String(prev))) sel.value = prev;
+    sel.dataset.loaded = '1';
   }
 
   async function loadQuestions(offset) {
@@ -1513,7 +1604,7 @@
                 WHERE x.identity_key = q.identity_key AND xc.id = c.id
                   AND x.canonical_id IS NULL)::int AS copies
         ${filter.joins} WHERE ${filter.where}
-        ORDER BY q.id DESC
+        ORDER BY ${filter.orderBy}
         LIMIT 25 OFFSET $${filter.params.length + 1}`,
       [...filter.params, state.qOffset]);
 
@@ -1540,6 +1631,7 @@
         });
         $('#qLevel').dataset.loaded = '1';
       }
+      await loadQuestionChapters(false);
     } catch (error) {
       target.innerHTML = `<div class="callout error">${esc(error.message)}</div>`;
     }
@@ -1547,12 +1639,20 @@
   $('#qPrev').onclick = () => loadQuestions(state.qOffset - 25);
   $('#qNext').onclick = () => loadQuestions(state.qOffset + 25);
   $('#qOnly').onchange = event => { state.qOnly = event.target.value; loadQuestions(0); };
+  $('#qSort').onchange = event => { state.qSort = event.target.value; loadQuestions(0); };
+  $('#qChapter').onchange = event => { state.qChapter = event.target.value; loadQuestions(0); };
   $('#qClear').onclick = () => {
-    state.qSearch = ''; state.qLevel = ''; state.qOnly = '';
-    $('#qSearch').value = ''; $('#qLevel').value = ''; $('#qOnly').value = '';
+    state.qSearch = ''; state.qLevel = ''; state.qChapter = ''; state.qOnly = ''; state.qSort = 'new';
+    $('#qSearch').value = ''; $('#qLevel').value = ''; $('#qChapter').value = ''; $('#qOnly').value = ''; $('#qSort').value = 'new';
+    loadQuestionChapters(true);
     loadQuestions(0);
   };
-  $('#qLevel').onchange = event => { state.qLevel = event.target.value; loadQuestions(0); };
+  $('#qLevel').onchange = event => {
+    state.qLevel = event.target.value;
+    state.qChapter = '';
+    loadQuestionChapters(true);
+    loadQuestions(0);
+  };
   let searchTimer = null;
   $('#qSearch').oninput = event => {
     state.qSearch = event.target.value.trim();
@@ -1597,10 +1697,15 @@
     });
   }
 
-  async function openEditor(id, reload) {
+  async function openEditor(id, reload, preset = null) {
     editorReload = reload || null;
     status($('#editorStatus'), 'Loading…', 'busy');
     $('#editorOptions').innerHTML = '';
+    $('#editorNote').value = preset && preset.note ? preset.note : '';
+    const impact = $('#editorImpact');
+    impact.hidden = true;
+    impact.className = 'callout';
+    impact.textContent = '';
     editor.showModal();
     try {
       const row = await sqlOne(`
@@ -1615,7 +1720,10 @@
         WHERE q.id = $1`, [id]);
       if (!row.id) throw new Error(`Question ${id} was not found.`);
       const options = Array.isArray(row.options) ? row.options : [];
-      const correct = row.correct_index === null || row.correct_index === undefined ? -1 : num(row.correct_index);
+      const storedCorrect = row.correct_index === null || row.correct_index === undefined ? -1 : num(row.correct_index);
+      const correct = preset && Number.isInteger(preset.suggestIndex)
+        && preset.suggestIndex >= 0 && preset.suggestIndex < options.length
+        ? preset.suggestIndex : storedCorrect;
       options.forEach((option, index) => addOptionRow(option, index === correct));
       if (!options.length) { addOptionRow('', false); addOptionRow('', false); }
       renumberOptions();
@@ -1635,6 +1743,38 @@
       });
       $('#editorMeta').textContent = `#${id}${row.stable_qn_id ? ' · ' + row.stable_qn_id : ''} · ${row.chapter_name || 'no chapter'} · ${row.book_name || 'no book'}`;
       status($('#editorStatus'), '', '');
+
+      // Show non-blocking impact preview (open reports that saving will close + prior edit count)
+      try {
+        const info = await sqlOne(`
+          SELECT
+            (CASE WHEN to_regclass('reported_questions') IS NULL THEN 0 ELSE (
+              SELECT count(*)::int FROM reported_questions rq
+              WHERE rq.status IS DISTINCT FROM 'resolved'
+                AND (rq.qid = $1
+                  OR rq.qid IN (SELECT c.id FROM questions c WHERE c.canonical_id = $1)
+                  OR (to_regclass('dedup_deletions') IS NOT NULL
+                      AND rq.qid IN (SELECT d.deleted_id FROM dedup_deletions d WHERE d.canonical_id = $1)))
+            ) END) AS open_reports,
+            (CASE WHEN to_regclass('admin_corrections') IS NULL THEN 0 ELSE (
+              SELECT count(*)::int FROM admin_corrections ac
+              WHERE ac.question_id = $1 AND ac.reverted_at IS NULL
+            ) END) AS edits`, [id]);
+        const notes = [];
+        if (preset && Number.isInteger(preset.suggestIndex)) {
+          notes.push(`Pre-selected user's choice [${preset.suggestIndex}]${preset.reportId ? ` from report #${preset.reportId}` : ''}. Review text before saving.`);
+        }
+        if (num(info.open_reports) > 0) {
+          notes.push(`Saving will auto-close ${fmt(info.open_reports)} open report${num(info.open_reports) === 1 ? '' : 's'} on this question.`);
+        }
+        if (num(info.edits) > 0) {
+          notes.push(`${fmt(info.edits)} active prior admin edit${num(info.edits) === 1 ? '' : 's'} recorded.`);
+        }
+        if (notes.length) {
+          impact.textContent = notes.join(' · ');
+          impact.hidden = false;
+        }
+      } catch { /* impact banner is informational only */ }
     } catch (error) {
       status($('#editorStatus'), error.message, 'bad');
     }
@@ -1662,26 +1802,58 @@
     if (!state.helpers) { target.textContent = 'Install or refresh the merge functions first (Overview tab).'; return; }
     target.textContent = 'Loading…';
     try {
+      const clauses = [];
+      const params = [];
+      const filterState = $('#corrFilter') ? $('#corrFilter').value : '';
+      const q = $('#corrSearch') ? $('#corrSearch').value.trim() : '';
+      if (filterState === 'active') clauses.push('reverted_at IS NULL');
+      else if (filterState === 'reverted') clauses.push('reverted_at IS NOT NULL');
+      if (q) {
+        params.push(`%${q}%`);
+        const p = `$${params.length}`;
+        clauses.push(`(coalesce(stable_qn_id, '') ILIKE ${p} OR question_id::text ILIKE ${p}`
+          + ` OR coalesce(note, '') ILIKE ${p}`
+          + ` OR coalesce(before_snapshot->>'question_text', '') ILIKE ${p}`
+          + ` OR coalesce(after_snapshot->>'question_text', '') ILIKE ${p})`);
+      }
+      const corrWhere = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
       const list = await sql(`
-        SELECT id, question_id, stable_qn_id, created_at, actor, reverted_at,
+        SELECT id, question_id, stable_qn_id, created_at, actor, note, source_recorded, reverted_at,
                left(before_snapshot->>'question_text', 90) AS before_text,
                left(after_snapshot->>'question_text', 90)  AS after_text,
                (before_snapshot->>'correct_index') AS before_idx,
                (after_snapshot->>'correct_index')  AS after_idx,
                (id = max(id) FILTER (WHERE reverted_at IS NULL)
                      OVER (PARTITION BY question_id)) AS undoable
-        FROM admin_corrections ORDER BY id DESC LIMIT 15`);
-      if (!list.length) { target.textContent = 'No admin corrections yet.'; return; }
+        FROM admin_corrections
+        ${corrWhere}
+        ORDER BY id DESC LIMIT 30`, params);
+      if (!list.length) { target.textContent = q || filterState ? 'No corrections match the filter.' : 'No admin corrections yet.'; return; }
       target.innerHTML = list.map(row => `
-        <div style="border-top:1px solid var(--line,#ddd);padding:8px 0">
-          <div><b>#${num(row.question_id)}</b>${row.stable_qn_id ? ' · ' + esc(row.stable_qn_id) : ''}
-            · ${esc(new Date(row.created_at).toLocaleString())} · ${esc(row.actor || '')}
-            ${row.reverted_at ? ' · <i>undone</i>' : ''}</div>
-          <div>${esc(row.before_text)} <span class="muted">(answer ${esc(row.before_idx ?? '–')})</span>
+        <div class="corr-row">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <b>#${num(row.question_id)}</b>${row.stable_qn_id ? ' · <code>' + esc(row.stable_qn_id) + '</code>' : ''}
+              · ${esc(new Date(row.created_at).toLocaleString())} · ${esc(row.actor || '')}
+              ${row.source_recorded ? '<span class="chip ok">source alias saved</span>' : ''}
+              ${row.reverted_at ? '<span class="chip warn">undone</span>' : ''}
+            </div>
+            <div class="row" style="gap:6px">
+              <button class="button ghost tiny" data-jump-edit="${num(row.question_id)}">Edit</button>
+              <button class="button ghost tiny" data-undo="${num(row.id)}"
+                ${row.reverted_at || !(row.undoable === true || row.undoable === 't') ? 'disabled' : ''}>Undo</button>
+            </div>
+          </div>
+          ${row.note ? `<div class="muted" style="margin-top:4px">note: ${esc(row.note)}</div>` : ''}
+          <div style="margin-top:4px">${esc(row.before_text)} <span class="muted">(answer ${esc(row.before_idx ?? '–')})</span>
             → ${esc(row.after_text)} <span class="muted">(answer ${esc(row.after_idx ?? '–')})</span></div>
-          <button class="button ghost" data-undo="${num(row.id)}"
-            ${row.reverted_at || !(row.undoable === true || row.undoable === 't') ? 'disabled' : ''}>Undo</button>
         </div>`).join('');
+      $$('#corrList [data-jump-edit]').forEach(button => {
+        button.onclick = () => openEditor(num(button.dataset.jumpEdit), () => {
+          loadQuestions(state.qOffset);
+          if ($('#corrHistory').open) loadCorrections();
+        });
+      });
       $$('#corrList [data-undo]').forEach(button => {
         button.onclick = async () => {
           if (!confirm('Undo this correction? The question returns to its previous text and answer.')) return;
@@ -1696,10 +1868,18 @@
     } catch (error) { target.textContent = error.message; }
   }
   $('#corrHistory').addEventListener('toggle', event => { if (event.target.open) loadCorrections(); });
+  $('#corrRefresh').onclick = loadCorrections;
+  $('#corrFilter').onchange = loadCorrections;
+  let corrTimer = null;
+  $('#corrSearch').oninput = () => {
+    clearTimeout(corrTimer);
+    corrTimer = setTimeout(loadCorrections, 250);
+  };
   $('#corrExport').onclick = async () => {
     try {
       const rows = await sql(`
         SELECT ac.id AS correction_id, ac.question_id, ac.stable_qn_id, ac.created_at, ac.actor,
+               ac.note, ac.source_recorded,
                f.file_id AS drive_file_id, q.source_question_key,
                ac.before_snapshot->>'question_text' AS before_text,
                ac.after_snapshot->>'question_text'  AS after_text,
@@ -1716,11 +1896,104 @@
     } catch (error) { alert(error.message); }
   };
 
+  async function loadBacklog() {
+    const target = $('#backlogList');
+    const chip = $('#backlogCountChip');
+    target.textContent = 'Loading…';
+    try {
+      const probe = await sqlOne(`SELECT to_regclass('correction_backlog') AS tbl`);
+      if (!probe.tbl) {
+        chip.hidden = true;
+        target.textContent = 'Backlog table does not exist yet (created automatically on app correction sync).';
+        return;
+      }
+      const countRow = await sqlOne(`SELECT count(*)::int AS n FROM correction_backlog`);
+      const total = num(countRow.n);
+      chip.textContent = fmt(total);
+      chip.hidden = total === 0;
+      const rows = await sql(`
+        SELECT uid, corrected_at, reason, attempts, updated_at, correction
+        FROM correction_backlog
+        ORDER BY updated_at DESC, uid ASC
+        LIMIT 25`);
+      if (!rows.length) {
+        target.textContent = 'Queue is empty — every incoming app correction matched cleanly.';
+        return;
+      }
+      target.innerHTML = rows.map(row => {
+        const c = asJson(row.correction);
+        const before = c.before || {};
+        const after = c.after || {};
+        const stemQuery = String(before.question || after.question || '').trim().slice(0, 60);
+        const bKey = `${row.uid}__${row.corrected_at}`;
+        return `<div class="backlog-card" data-bkey="${esc(bKey)}">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <span class="chip bad">${esc(row.reason || 'unmatched')}</span>
+              <span class="chip">attempts: ${num(row.attempts)}</span>
+              ${c.qid ? `<span class="chip">qid: ${esc(c.qid)}</span>` : ''}
+              ${c.fileId ? `<span class="chip">file: ${esc(c.fileId)}</span>` : ''}
+              <span class="muted">· uid ${esc(row.uid)} · ${esc(rDate(row.updated_at))}</span>
+            </div>
+            <div class="row" style="gap:6px">
+              ${stemQuery ? `<button class="button ghost tiny" data-bsearch="${esc(stemQuery)}">Find stem</button>` : ''}
+              ${c.qid ? `<button class="button ghost tiny" data-bopen="${esc(c.qid)}">Resolve qid</button>` : ''}
+              <button class="button ghost tiny" data-bdismiss-uid="${esc(row.uid)}" data-bdismiss-at="${esc(row.corrected_at)}">Dismiss</button>
+            </div>
+          </div>
+          <div class="diff-box">
+            <div class="diff-lbl">Incoming correction</div>
+            <div><b>Before:</b> ${esc(before.question || '(empty)')}</div>
+            <div><b>After:</b> ${esc(after.question || '(empty)')} <span class="muted">(answer [${after.correctIndex ?? '–'}])</span></div>
+            ${c.note ? `<div class="muted" style="margin-top:4px">note: ${esc(c.note)}</div>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      $$('#backlogList [data-bsearch]').forEach(btn => {
+        btn.onclick = () => {
+          $('#qSearch').value = btn.dataset.bsearch;
+          state.qSearch = btn.dataset.bsearch;
+          loadQuestions(0);
+        };
+      });
+      $$('#backlogList [data-bopen]').forEach(btn => {
+        btn.onclick = () => {
+          $('#qnLookup').value = btn.dataset.bopen;
+          openByQnId();
+        };
+      });
+      $$('#backlogList [data-bdismiss-uid]').forEach(btn => {
+        btn.onclick = async () => {
+          if (!confirm(`Dismiss queued correction from ${btn.dataset.bdismissUid}? It will be removed from correction_backlog.`)) return;
+          btn.disabled = true;
+          try {
+            await sql(`DELETE FROM correction_backlog WHERE uid = $1 AND corrected_at = $2`,
+              [btn.dataset.bdismissUid, btn.dataset.bdismissAt]);
+            await loadBacklog();
+          } catch (error) {
+            btn.disabled = false;
+            target.insertAdjacentHTML('afterbegin', `<div class="status bad">${esc(error.message)}</div>`);
+          }
+        };
+      });
+    } catch (error) {
+      target.textContent = error.message;
+    }
+  }
+  $('#backlogPanel').addEventListener('toggle', event => { if (event.target.open) loadBacklog(); });
+  $('#backlogRefresh').onclick = loadBacklog;
+
   $('#qnOpen').onclick = openByQnId;
   $('#qnLookup').addEventListener('keydown', event => { if (event.key === 'Enter') openByQnId(); });
 
   $('#addOption').onclick = () => { addOptionRow('', false); renumberOptions(); };
   $('#editorClose').onclick = $('#editorCancel').onclick = () => editor.close();
+  $('#editorForm').addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      $('#editorForm').requestSubmit();
+    }
+  });
 
   $('#editorForm').addEventListener('submit', async event => {
     event.preventDefault();
@@ -1729,12 +2002,14 @@
     const options = $$('#editorOptions .option-row').map(row => row.querySelector('input[type=text]').value.trim());
     const picked = $$('#editorOptions input[type=radio]').findIndex(radio => radio.checked);
     const explanation = $('#editorExplanation').value;
+    const note = ($('#editorNote').value || '').trim() || 'console edit';
     const context = JSON.parse($('#editorContext').value || '{}');
     const target = $('#editorStatus');
 
     if (!text) { status(target, 'The question text cannot be empty.', 'bad'); return; }
     const kept = options.filter(option => option !== '');
     if (options.length !== kept.length) { status(target, 'Every option row needs text, or remove the empty row.', 'bad'); return; }
+    if (options.length < 2) { status(target, 'At least 2 options are required.', 'bad'); return; }
     if (picked >= options.length) { status(target, 'The selected answer no longer exists.', 'bad'); return; }
     const correctIndex = picked >= 0 ? picked : null;
 
@@ -1742,7 +2017,6 @@
     $('#editorSave').disabled = true;
     try {
       const newIdentity = await Identity.identity(text, options);
-      const correctText = correctIndex === null ? null : options[correctIndex];
       const quality = Identity.qualityScore(explanation, options, text.length);
       // Key the alias by the ORIGINAL source identity. identity_key is the
       // post-edit identity after a first correction, which would never match
@@ -1759,7 +2033,7 @@
       const applied = await sqlOne(`
         SELECT abhyas_apply_correction($1, $2, $3::jsonb, $4, $5, $6, $7, $8::real, $9, $10, $11, $12, $13) AS result`,
       [String(id), text, JSON.stringify(options), correctIndex, explanation, newIdentity,
-        sourceIdentity, quality, location, sourceNumber, 'console edit', 'console', recordSource]);
+        sourceIdentity, quality, location, sourceNumber, note, 'console', recordSource]);
       const result = typeof applied.result === 'string' ? JSON.parse(applied.result) : applied.result;
       const closedCount = Array.isArray(result.reports_resolved) ? result.reports_resolved.length : 0;
       const closedNote = closedCount ? ` Closed ${closedCount} report${closedCount === 1 ? '' : 's'}.` : '';
@@ -1767,6 +2041,7 @@
         ? ' The source correction was not recorded (no source file for this question).' : '';
       status(target, `Saved #${result.id}${result.stable_qn_id ? ' (' + result.stable_qn_id + ')' : ''}. Live in the app after the next export.${closedNote}${warning}`, warning ? 'bad' : 'good');
       editor.close();
+      if ($('#corrHistory').open) loadCorrections();
       if (editorReload) editorReload();
     } catch (error) {
       status(target, error.message, 'bad');
@@ -1782,8 +2057,9 @@
   let rToken = 0;
   let rLoadedRows = [];
   let rFacetsLoaded = false;
-  const rFilter = { q: '', status: '', reason: '', section: '', link: '', sort: 'new' };
+  const rFilter = { q: '', status: '', reason: '', section: '', link: '', triage: '', sort: 'new' };
   const rExpanded = new Set();
+  const rSelected = new Set();
 
   const rDate = value => {
     if (!value) return '\u2014';
@@ -1802,6 +2078,14 @@
     return [];
   }
 
+  function rUpdateBatchBar() {
+    const bar = $('#rBatchBar');
+    const count = rSelected.size;
+    if (!count) { bar.hidden = true; return; }
+    bar.hidden = false;
+    $('#rBatchLabel').textContent = `${fmt(count)} report${count === 1 ? '' : 's'} selected`;
+  }
+
   function rWhere() {
     const clauses = [];
     const params = [];
@@ -1814,8 +2098,16 @@
     else if (rFilter.reason) bind('rq.reason = ?', rFilter.reason);
     if (rFilter.section === '-') clauses.push("coalesce(rq.section, '') = ''");
     else if (rFilter.section) bind('rq.section = ?', rFilter.section);
-    if (rFilter.link === 'linked') clauses.push('rq.qid IS NOT NULL');
+    if (rFilter.link === 'linked') clauses.push('rq.qid IS NOT NULL AND q.id IS NOT NULL');
+    if (rFilter.link === 'deleted') clauses.push('rq.qid IS NOT NULL AND q.id IS NULL');
     if (rFilter.link === 'unlinked') clauses.push('rq.qid IS NULL');
+    if (rFilter.triage === 'mismatch') {
+      clauses.push('rq.chosen_index IS NOT NULL AND coalesce(q.correct_index, rq.correct_index) IS NOT NULL AND rq.chosen_index <> coalesce(q.correct_index, rq.correct_index)');
+    } else if (rFilter.triage === 'dirty') {
+      clauses.push('rq.backend_dirty');
+    } else if (rFilter.triage === 'noted') {
+      clauses.push("coalesce(btrim(rq.note), '') <> ''");
+    }
     if (rFilter.q) {
       params.push(`%${rFilter.q}%`);
       const p = `$${params.length}`;
@@ -1890,15 +2182,22 @@
     const mismatch = chosen != null && correct != null && chosen !== correct;
     const id = String(r.report_id);
     const expanded = rExpanded.has(id);
+    const checked = rSelected.has(id) ? 'checked' : '';
     const stem = r.question_text || r.question_snapshot || '(question text missing)';
+    const keeperId = !live && r.merged_keeper_id ? num(r.merged_keeper_id) : null;
+    const stemChanged = live && r.question_snapshot && r.question_text
+      && String(r.question_snapshot).trim() !== String(r.question_text).trim();
+    const corrSnap = r.corrected_snapshot ? asJson(r.corrected_snapshot) : null;
+
     const chips = [
       `<span class="chip ${isOpen ? 'warn' : 'ok'}">${esc(r.status || 'open')}</span>`,
       r.reason ? `<span class="chip">${esc(r.reason)}</span>` : '',
       !r.qid ? '<span class="chip bad">no question link</span>'
-        : (!live ? '<span class="chip bad">question deleted</span>' : ''),
+        : (!live ? (keeperId ? `<span class="chip warn">merged into #${keeperId}</span>` : '<span class="chip bad">question deleted</span>') : ''),
       r.corrected ? '<span class="chip ok">answer fixed</span>' : '',
       (r.backend_dirty === true || r.backend_dirty === 't') ? '<span class="chip warn" title="Resolved or reopened here; the pipeline tells the app on its next run">sync pending</span>' : '',
-      mismatch ? '<span class="chip warn">user answer disagrees</span>' : ''
+      mismatch ? '<span class="chip warn">user answer disagrees</span>' : '',
+      stemChanged ? '<span class="chip">text updated</span>' : ''
     ].join('');
     const answer = correct != null
       ? `correct is [${correct}]${chosen != null && chosen !== correct ? `, user chose [${chosen}]` : ''}`
@@ -1911,7 +2210,10 @@
       return `<div class="opt${right ? ' right' : picked ? ' chosen' : ''}">[${index}] ${esc(option)}${tags}</div>`;
     }).join('') : '<div class="empty">No options stored with this report.</div>';
     return `<article class="rep" data-report="${esc(id)}">
-      <div class="rep-head">${chips}</div>
+      <div class="rep-top">
+        <input type="checkbox" data-rcheck="${esc(id)}" aria-label="Select report #${esc(id)}" ${checked}>
+        <div class="rep-head">${chips}</div>
+      </div>
       <div class="rep-stem${expanded ? '' : ' trunc'}">${esc(stem)}</div>
       <div class="rep-head">
         <span>report #${esc(id)}</span>
@@ -1923,6 +2225,10 @@
       <div class="rep-actions">
         <button class="button ghost tiny" data-toggle="${esc(id)}" aria-expanded="${expanded}" aria-controls="rDetail-${esc(id)}">${expanded ? 'Hide details' : 'Details'}</button>
         ${live ? `<button class="button ghost tiny" data-edit="${esc(r.qid)}" title="Edit the question; saving closes this report">Fix question</button>` : ''}
+        ${live && isOpen && chosen != null && chosen >= 0 && chosen < options.length && chosen !== correct
+          ? `<button class="button ghost tiny" data-accept-id="${esc(id)}" data-accept-qid="${esc(r.qid)}" data-accept-idx="${chosen}" title="Open editor pre-selected to user choice [${chosen}]">Review choice [${chosen}]</button>` : ''}
+        ${keeperId ? `<button class="button ghost tiny" data-relink-id="${esc(id)}" data-relink-qid="${keeperId}">Relink to #${keeperId}</button>
+          <button class="button ghost tiny" data-edit="${keeperId}" title="Open surviving keeper question #${keeperId}">Fix keeper #${keeperId}</button>` : ''}
         ${isOpen ? `<button class="button tiny" data-resolve="${esc(id)}">Resolve</button>`
                  : `<button class="button ghost tiny" data-reopen="${esc(id)}">Reopen</button>`}
       </div>
@@ -1938,15 +2244,21 @@
               <dt>Status</dt><dd>${esc(r.status || 'open')}${r.corrected ? ' · answer fixed' : ''}</dd>
               <dt>Reported</dt><dd>${esc(rDate(r.reported_at))} by ${esc(r.reported_by || 'app')}</dd>
               <dt>User</dt><dd>${esc(r.uid || '—')}</dd>
-              <dt>Question</dt><dd>${r.qid ? `${esc(r.qid)}${live ? '' : ' · deleted'}` : 'not linked to a question row'}</dd>
+              <dt>Question</dt><dd>${r.qid ? `${esc(r.qid)}${live ? '' : (keeperId ? ` · merged into #${keeperId}` : ' · deleted')}` : 'not linked to a question row'}</dd>
               <dt>Section</dt><dd>${esc(r.section || '—')}${r.app_version ? ` · app ${esc(r.app_version)}` : ''}</dd>
               ${r.file_id ? `<dt>File id</dt><dd>${esc(r.file_id)}</dd>` : ''}
               ${r.resolved_at ? `<dt>Resolved</dt><dd>${esc(rDate(r.resolved_at))} by ${esc(r.resolved_by || '—')}</dd>` : ''}
             </dl>
             ${live
-              ? `<div class="muted" style="margin-top:10px">Live text${r.q_corrected_at ? ` · corrected ${esc(rDate(r.q_corrected_at))}` : ''}</div>
-                 <div class="stem">${esc(r.question_text || '')}</div>`
-              : '<div class="callout">The question this report points at no longer exists. Use the snapshot when correcting the source file.</div>'}
+              ? `<div class="diff-box">
+                   <div class="diff-lbl">Live question${r.q_corrected_at ? ` · corrected ${esc(rDate(r.q_corrected_at))}` : ''}</div>
+                   <div class="stem">${esc(r.question_text || '')}</div>
+                   ${stemChanged ? `<div class="diff-lbl" style="margin-top:8px">User saw (snapshot)</div><div class="muted">${esc(r.question_snapshot)}</div>` : ''}
+                 </div>`
+              : `<div class="callout">${keeperId
+                  ? `Question #${esc(r.qid)} was merged into surviving keeper #${keeperId}. Click "Relink to #${keeperId}" to restore the link.`
+                  : 'The question this report points at no longer exists. Use the snapshot when correcting the source file.'}</div>`}
+            ${corrSnap && corrSnap.question ? `<div class="diff-box"><div class="diff-lbl">Fixed snapshot</div><div>${esc(corrSnap.question)}</div></div>` : ''}
           </div>
         </div>
       </div>
@@ -1954,6 +2266,14 @@
   }
 
   function wireReportActions() {
+    $$('#rList [data-rcheck]').forEach(box => {
+      box.onchange = () => {
+        const id = box.dataset.rcheck;
+        if (box.checked) rSelected.add(id); else rSelected.delete(id);
+        $('#rSelectAll').checked = rLoadedRows.length > 0 && rLoadedRows.every(r => rSelected.has(String(r.report_id)));
+        rUpdateBatchBar();
+      };
+    });
     $$('#rList [data-toggle]').forEach(button => {
       button.onclick = () => {
         const id = button.dataset.toggle;
@@ -1975,6 +2295,32 @@
     });
     $$('#rList [data-edit]').forEach(button => {
       button.onclick = () => openEditor(num(button.dataset.edit), () => loadReported());
+    });
+    $$('#rList [data-accept-qid]').forEach(button => {
+      button.onclick = () => {
+        const idx = num(button.dataset.acceptIdx);
+        const rid = button.dataset.acceptId;
+        openEditor(num(button.dataset.acceptQid), () => loadReported(), {
+          suggestIndex: idx,
+          reportId: rid,
+          note: `report #${rid}: set answer to [${idx}]`
+        });
+      };
+    });
+    $$('#rList [data-relink-id]').forEach(button => {
+      button.onclick = async () => {
+        const rid = button.dataset.relinkId;
+        const qid = num(button.dataset.relinkQid);
+        button.disabled = true;
+        try {
+          await sqlOne(`UPDATE reported_questions SET qid = $1 WHERE id = $2 RETURNING id`, [qid, rid]);
+          status($('#rActionStatus'), `Relinked report #${rid} to surviving question #${qid}.`, 'good');
+          await loadReported(rOff);
+        } catch (error) {
+          button.disabled = false;
+          status($('#rActionStatus'), error.message, 'bad');
+        }
+      };
     });
   }
 
@@ -2007,11 +2353,38 @@
                           backend_dirty = true
                       WHERE id = $2 RETURNING id`, ['open', id]);
       }
+      status($('#rActionStatus'), `Report #${id} ${next === 'resolved' ? 'resolved' : 'reopened'}.`, 'good');
       await loadReported(rOff);
       await loadReportedSummary();
     } catch (error) {
       if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
-      alert(error.message);
+      status($('#rActionStatus'), error.message, 'bad');
+    }
+  }
+
+  async function rBatchSetStatus(next) {
+    const ids = Array.from(rSelected);
+    if (!ids.length) return;
+    const btn = next === 'resolved' ? $('#rBatchResolve') : $('#rBatchReopen');
+    btn.disabled = true;
+    try {
+      await ensureReportColumns();
+      const updated = next === 'resolved'
+        ? await sql(`UPDATE reported_questions
+                     SET status = 'resolved', resolved_at = now(), resolved_by = 'console', backend_dirty = true
+                     WHERE id = ANY($1::text[]) RETURNING id`, [ids])
+        : await sql(`UPDATE reported_questions
+                     SET status = 'open', resolved_at = NULL, resolved_by = NULL, backend_dirty = true
+                     WHERE id = ANY($1::text[]) RETURNING id`, [ids]);
+      rSelected.clear();
+      rUpdateBatchBar();
+      status($('#rActionStatus'), `${fmt(updated.length)} report(s) ${next === 'resolved' ? 'resolved' : 'reopened'}.`, 'good');
+      await loadReported(rOff);
+      await loadReportedSummary();
+    } catch (error) {
+      status($('#rActionStatus'), error.message, 'bad');
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -2028,13 +2401,13 @@
       const filter = rWhere();
       const direction = rFilter.sort === 'old' ? 'ASC' : 'DESC';
       const countRow = await sqlOne(
-        `SELECT count(*)::int AS n FROM reported_questions rq ${filter.where}`, filter.params);
+        `SELECT count(*)::int AS n FROM reported_questions rq LEFT JOIN questions q ON q.id = rq.qid ${filter.where}`, filter.params);
       const total = num(countRow.n);
       const rows = await sql(`
         SELECT rq.id AS report_id, rq.uid, rq.qid, rq.file_id, rq.question_snapshot,
                rq.options_snapshot, rq.correct_index, rq.chosen_index, rq.reason,
                rq.note, rq.reported_by, rq.reported_at, rq.status, rq.resolved_at,
-               rq.resolved_by, rq.corrected, rq.section, rq.app_version, rq.backend_dirty,
+               rq.resolved_by, rq.corrected, rq.corrected_snapshot, rq.section, rq.app_version, rq.backend_dirty,
                q.id AS live_id, q.question_text, q.options,
                q.correct_index AS q_correct_index, q.corrected_at AS q_corrected_at
         FROM reported_questions rq
@@ -2044,8 +2417,37 @@
         LIMIT ${REPORT_PAGE} OFFSET $${filter.params.length + 1}`,
         [...filter.params, rOff]);
       if (token !== rToken) return;
-      rLoadedRows = rows;
 
+      // Resolve any missing report targets that were merged away in dedup_deletions
+      const missingQids = Array.from(new Set(rows.filter(r => r.qid != null && r.live_id == null).map(r => num(r.qid))));
+      if (missingQids.length) {
+        try {
+          const probe = await sqlOne(`SELECT to_regclass('dedup_deletions') AS tbl`);
+          if (probe.tbl) {
+            const keepers = await sql(`
+              WITH RECURSIVE chain(start_id, cur_id, depth) AS (
+                SELECT d.deleted_id, d.canonical_id, 1
+                  FROM dedup_deletions d WHERE d.deleted_id = ANY($1::bigint[])
+                UNION ALL
+                SELECT c.start_id, d.canonical_id, c.depth + 1
+                  FROM chain c JOIN dedup_deletions d ON d.deleted_id = c.cur_id
+                 WHERE c.depth < 10
+              )
+              SELECT DISTINCT ON (c.start_id) c.start_id, q.id AS keeper_id
+              FROM chain c
+              JOIN questions q ON q.id = c.cur_id AND q.canonical_id IS NULL
+              ORDER BY c.start_id, c.depth DESC`, [missingQids]);
+            const byDeleted = new Map(keepers.map(k => [num(k.start_id), num(k.keeper_id)]));
+            rows.forEach(r => {
+              if (r.qid != null && r.live_id == null) {
+                r.merged_keeper_id = byDeleted.get(num(r.qid)) || null;
+              }
+            });
+          }
+        } catch { /* keeper relink suggestion is best-effort */ }
+      }
+
+      rLoadedRows = rows;
       $('#rSummary').textContent = total
         ? `${fmt(total)} report${total === 1 ? '' : 's'} match the filters`
         : 'No reports match the filters';
@@ -2053,6 +2455,8 @@
         ? `${rOff + 1}–${Math.min(rOff + REPORT_PAGE, total)} of ${fmt(total)}` : '0';
       $('#rPrev').disabled = rOff <= 0;
       $('#rNext').disabled = rOff + REPORT_PAGE >= total;
+      $('#rSelectAll').checked = rows.length > 0 && rows.every(r => rSelected.has(String(r.report_id)));
+      rUpdateBatchBar();
 
       if (!rows.length) {
         target.innerHTML = total
@@ -2067,10 +2471,29 @@
     }
   }
 
+  $('#rSelectAll').onchange = event => {
+    const check = event.target.checked;
+    rLoadedRows.forEach(r => {
+      const id = String(r.report_id);
+      if (check) rSelected.add(id); else rSelected.delete(id);
+    });
+    $$('#rList [data-rcheck]').forEach(box => { box.checked = check; });
+    rUpdateBatchBar();
+  };
+  $('#rBatchClear').onclick = () => {
+    rSelected.clear();
+    $('#rSelectAll').checked = false;
+    $$('#rList [data-rcheck]').forEach(box => { box.checked = false; });
+    rUpdateBatchBar();
+  };
+  $('#rBatchResolve').onclick = () => rBatchSetStatus('resolved');
+  $('#rBatchReopen').onclick = () => rBatchSetStatus('open');
+
   $('#rStatus').onchange = event => { rFilter.status = event.target.value; loadReported(0); };
   $('#rReason').onchange = event => { rFilter.reason = event.target.value; loadReported(0); };
   $('#rSection').onchange = event => { rFilter.section = event.target.value; loadReported(0); };
   $('#rLink').onchange = event => { rFilter.link = event.target.value; loadReported(0); };
+  $('#rTriage').onchange = event => { rFilter.triage = event.target.value; loadReported(0); };
   $('#rSort').onchange = event => { rFilter.sort = event.target.value; loadReported(0); };
   let rSearchTimer = null;
   $('#rSearch').oninput = event => {
@@ -2079,38 +2502,64 @@
     rSearchTimer = setTimeout(() => loadReported(0), 300);
   };
   $('#rClear').onclick = () => {
-    Object.assign(rFilter, { q: '', status: '', reason: '', section: '', link: '', sort: 'new' });
+    Object.assign(rFilter, { q: '', status: '', reason: '', section: '', link: '', triage: '', sort: 'new' });
     $('#rSearch').value = '';
     $('#rStatus').value = '';
     $('#rReason').value = '';
     $('#rSection').value = '';
     $('#rLink').value = '';
+    $('#rTriage').value = '';
     $('#rSort').value = 'new';
     rExpanded.clear();
+    rSelected.clear();
+    rUpdateBatchBar();
+    status($('#rActionStatus'), '');
     loadReported(0);
   };
   $('#rRefresh').onclick = () => { loadReported(rOff); loadReportedSummary(); };
+  $('#rReconcile').onclick = async () => {
+    const btn = $('#rReconcile');
+    if (!state.helpers) { status($('#rActionStatus'), 'Install or refresh helpers first (Overview tab).', 'bad'); return; }
+    btn.disabled = true;
+    status($('#rActionStatus'), 'Checking for already-corrected questions…', 'busy');
+    try {
+      await ensureReportColumns();
+      const res = await sqlOne(`SELECT abhyas_reconcile_reports(NULL, 'console', NULL) AS closed`);
+      const closed = Array.isArray(res.closed) ? res.closed : [];
+      status($('#rActionStatus'), closed.length
+        ? `Auto-closed ${fmt(closed.length)} report(s) whose questions were already corrected.`
+        : 'No open reports matched already-corrected questions.', 'good');
+      await loadReported(rOff);
+      await loadReportedSummary();
+    } catch (error) {
+      status($('#rActionStatus'), error.message, 'bad');
+    } finally {
+      btn.disabled = false;
+    }
+  };
   $('#rResolveAll').onclick = async () => {
     if (!confirm('Resolve every open report? They will be marked resolved and flagged for push-back.')) return;
     try {
       await ensureReportColumns();
       await sql(`UPDATE reported_questions SET status='resolved', resolved_at=now(), resolved_by='console', backend_dirty=true WHERE status IS DISTINCT FROM 'resolved'`);
-      status($('#rSummary'), 'All open reports resolved.', 'good');
+      status($('#rActionStatus'), 'All open reports resolved.', 'good');
+      rSelected.clear(); rUpdateBatchBar();
       loadReported(rOff); loadReportedSummary();
-    } catch (error) { status($('#rSummary'), error.message, 'bad'); }
+    } catch (error) { status($('#rActionStatus'), error.message, 'bad'); }
   };
   $('#rReopenAll').onclick = async () => {
     if (!confirm('Reopen every resolved report?')) return;
     try {
       await ensureReportColumns();
       await sql(`UPDATE reported_questions SET status='open', resolved_at=NULL, resolved_by=NULL, backend_dirty=true WHERE status='resolved'`);
-      status($('#rSummary'), 'All resolved reports reopened.', 'good');
+      status($('#rActionStatus'), 'All resolved reports reopened.', 'good');
+      rSelected.clear(); rUpdateBatchBar();
       loadReported(rOff); loadReportedSummary();
-    } catch (error) { status($('#rSummary'), error.message, 'bad'); }
+    } catch (error) { status($('#rActionStatus'), error.message, 'bad'); }
   };
   $('#rExport').onclick = () => {
     if (!downloadCsv('reported_questions.csv', rLoadedRows || [])) {
-      status($('#rSummary'), 'Nothing to export.', 'bad');
+      status($('#rActionStatus'), 'Nothing to export.', 'bad');
     }
   };
   $('#rPrev').onclick = () => loadReported(Math.max(0, rOff - REPORT_PAGE));

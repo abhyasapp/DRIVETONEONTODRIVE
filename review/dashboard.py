@@ -375,8 +375,12 @@ def api_reported_resolve(body):
     rid = str(body.get("id") or "").strip()
     if not rid:
         return {"ok": False, "error": "id required"}
-    rows = query("UPDATE reported_questions SET status='resolved', resolved_at=now(), resolved_by='console' WHERE id=%s RETURNING id", (rid,))
-    return {"ok": bool(rows), "id": rid}
+    next_status = str(body.get("status") or "resolved").strip().lower()
+    if next_status == "open":
+        rows = query("UPDATE reported_questions SET status='open', resolved_at=NULL, resolved_by=NULL, backend_dirty=true WHERE id=%s RETURNING id", (rid,))
+    else:
+        rows = query("UPDATE reported_questions SET status='resolved', resolved_at=now(), resolved_by='console', backend_dirty=true WHERE id=%s RETURNING id", (rid,))
+    return {"ok": bool(rows), "id": rid, "status": "open" if next_status == "open" else "resolved"}
 
 
 def ensure_schema():

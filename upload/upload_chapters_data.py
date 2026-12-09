@@ -23,6 +23,7 @@ Usage:
 """
 
 import argparse
+import io
 import os
 import sys
 
@@ -92,16 +93,21 @@ def _upload(drive, file_id=None):
     else from replacing or deleting that file (and leaks the descriptor).
     """
     with open(LOCAL_FILE, "rb") as fh:
-        media = MediaIoBaseUpload(fh, mimetype=MIME, resumable=False)
-        if file_id:
-            return _retry(lambda: drive.files().update(
-                fileId=file_id, body={"name": FNAME}, media_body=media,
-                fields="id", supportsAllDrives=True,
-            ).execute())
-        return _retry(lambda: drive.files().create(
-            body={"name": FNAME, "parents": [DRIVE_PARENT]},
-            media_body=media, fields="id", supportsAllDrives=True,
+        raw = fh.read()
+    if file_id:
+        return _retry(lambda: drive.files().update(
+            fileId=file_id,
+            body={"name": FNAME},
+            media_body=MediaIoBaseUpload(io.BytesIO(raw), mimetype=MIME, resumable=False),
+            fields="id",
+            supportsAllDrives=True,
         ).execute())
+    return _retry(lambda: drive.files().create(
+        body={"name": FNAME, "parents": [DRIVE_PARENT]},
+        media_body=MediaIoBaseUpload(io.BytesIO(raw), mimetype=MIME, resumable=False),
+        fields="id",
+        supportsAllDrives=True,
+    ).execute())
 
 
 def main():

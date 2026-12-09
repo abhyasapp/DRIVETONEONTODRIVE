@@ -256,20 +256,21 @@ def find_match(cur, before_question, before_options, before_identity, file_id=No
         number_match = re.match(r"^\s*(\d+)\s*[.)]", str(before_question))
         source_number = str(number_match.group(1)) if number_match else ""
         source_key = source_question_key(source_number or None, before_question, before_options)
-        cur.execute(r"""SELECT q.id,q.question_text,q.options,q.file_ref_id,
-                q.source_question_key,q.corrected_at,f.file_id,c.id
-            FROM questions q JOIN files f ON f.id=q.file_ref_id
-            LEFT JOIN books b ON b.id=f.book_id
-            LEFT JOIN chapters c ON c.id=b.chapter_id
-            WHERE q.canonical_id IS NULL AND f.file_id=%s
-              AND (q.source_question_key=%s OR
-                   (q.source_question_key IS NULL AND q.question_number::text=%s))""",
-            (file_id,source_key,source_number))
-        numbered=cur.fetchall() if source_number else []
-        if len(numbered)==1:
-            return numbered[0],"source_number_file"
-        if len(numbered)>1:
-            return None,f"ambiguous_source_number_file({len(numbered)})"
+        if source_number:
+            cur.execute(r"""SELECT q.id,q.question_text,q.options,q.file_ref_id,
+                    q.source_question_key,q.corrected_at,f.file_id,c.id
+                FROM questions q JOIN files f ON f.id=q.file_ref_id
+                LEFT JOIN books b ON b.id=f.book_id
+                LEFT JOIN chapters c ON c.id=b.chapter_id
+                WHERE q.canonical_id IS NULL AND f.file_id=%s
+                  AND (q.source_question_key=%s OR
+                       (q.source_question_key IS NULL AND q.question_number::text=%s))""",
+                (file_id,source_key,source_number))
+            numbered=cur.fetchall()
+            if len(numbered)==1:
+                return numbered[0],"source_number_file"
+            if len(numbered)>1:
+                return None,f"ambiguous_source_number_file({len(numbered)})"
 
         cur.execute(base + " AND f.file_id = %s", (before_identity,file_id))
         local=cur.fetchall()
@@ -383,6 +384,8 @@ def match_by_qid(cur, qid):
 def validate_after_answer(options, index):
     """Return a backlog reason when a correction would blank the answer."""
     if not isinstance(options, list) or not options:
+        return "invalid_after_options"
+    if any(not str(o if o is not None else "").strip() for o in options):
         return "invalid_after_options"
     if isinstance(index, bool) or not isinstance(index, int) or not (0 <= index < len(options)):
         return "invalid_after_correct_index"

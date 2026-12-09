@@ -800,12 +800,13 @@ try {
 
   // the console's "Recent corrections" query, taken verbatim from index.html
   const html = readFileSync(path.join(root, 'index.html'), 'utf8');
-  const m = html.match(/SELECT id, question_id, stable_qn_id, created_at[\s\S]*?LIMIT 15/);
+  const m = html.match(/SELECT id, question_id, stable_qn_id, created_at[\s\S]*?ORDER BY id DESC LIMIT 30/);
   check('console history query is present in index.html', Boolean(m));
   if (m) {
-    const hist = await rows(m[0]);
-    check('history query runs and flags nothing undoable once everything is undone',
-      hist.length >= 2 && hist.filter(r => r.undoable === true).length === 0, hist.map(r => [r.id, r.undoable]));
+    const hist = await rows(m[0].replace('${corrWhere}', ''));
+    check('history query runs, exposes note/source_recorded, and flags nothing undoable once everything is undone',
+      hist.length >= 2 && hist.every(r => 'note' in r && 'source_recorded' in r)
+      && hist.filter(r => r.undoable === true).length === 0, hist.map(r => [r.id, r.undoable]));
   }
 
   // verbatim editor query includes stable_qn_id
@@ -815,6 +816,41 @@ try {
     const edRow = (await rows(edMatch[0], [live]))[0];
     check('openEditor returns stable_qn_id', edRow && edRow.stable_qn_id === '50011.110001', edRow);
   }
+
+  // ---- Merge preserves reported_questions.qid and dedup_deletions reconciles reports ----
+  const mkMerge = await rows(`INSERT INTO questions
+      (question_text, options, correct_index, correct_text, identity_key, source_identity, file_ref_id, corrected_at)
+      VALUES ('Keep for rep merge', '["X","Y"]'::jsonb, 0, 'X', 'm-k', 'm-k', 900, now()) RETURNING id`);
+  const mergeKeeper = mkMerge[0].id;
+  const mkDup = await rows(`INSERT INTO questions
+      (question_text, options, correct_index, correct_text, identity_key, source_identity, file_ref_id)
+      VALUES ('Dup for rep merge', '["X","Y"]'::jsonb, 0, 'X', 'm-d', 'm-d', 900) RETURNING id`);
+  const mergeDup = mkDup[0].id;
+  const mkHist = await rows(`INSERT INTO questions
+      (question_text, options, correct_index, correct_text, identity_key, source_identity, file_ref_id)
+      VALUES ('Historical deleted dup', '["X","Y"]'::jsonb, 0, 'X', 'm-h', 'm-h', 900) RETURNING id`);
+  const histDeletedId = mkHist[0].id;
+  await db.exec(`DELETE FROM questions WHERE id = ${histDeletedId}`);
+  await db.query(`INSERT INTO dedup_deletions (signature, canonical_id, deleted_id, reason) VALUES ('manual', $1, $2, 'exact')`,
+    [mergeKeeper, histDeletedId]);
+
+  await db.exec(`INSERT INTO reported_questions (id, qid, status, reported_at, reason) VALUES
+    ('rep-on-dup', ${mergeDup}, 'open', now() - interval '1 day', 'typo'),
+    ('rep-on-hist', ${histDeletedId}, 'open', now() - interval '1 day', 'wrong_answer')`);
+  await rows('SELECT abhyas_merge_questions($1, $2, $3, $4) AS r', [mergeKeeper, mergeDup, 'review', 'manual']);
+  const repDupAfter = (await rows(`SELECT qid FROM reported_questions WHERE id = 'rep-on-dup'`))[0];
+  check('abhyas_merge_questions repoints reported_questions.qid to keeper',
+    Number(repDupAfter.qid) === Number(mergeKeeper), repDupAfter);
+
+  const resolvedViaDedup = (await rows(`SELECT abhyas_reconcile_reports(NULL, 'console') AS r`))[0].r;
+  check('abhyas_reconcile_reports closes both repointed and historical dedup_deletions reports',
+    resolvedViaDedup.includes('rep-on-dup') && resolvedViaDedup.includes('rep-on-hist'), resolvedViaDedup);
+
+  const resolvedDeletedRef = (await rows(`SELECT question_id, hops FROM abhyas_resolve_question($1)`, [String(histDeletedId)]))[0];
+  check('abhyas_resolve_question follows dedup_deletions to live keeper',
+    resolvedDeletedRef && Number(resolvedDeletedRef.question_id) === Number(mergeKeeper) && Number(resolvedDeletedRef.hops) === 1,
+    resolvedDeletedRef);
+  await db.exec("DELETE FROM reported_questions");
 
   // ---- Classify deferred tab SQL & abhyas_transfer_deferred ----------------
   await db.exec("UPDATE levels SET label = 'Level 5' WHERE id = 1; UPDATE levels SET label = 'Level 7' WHERE id = 2;");

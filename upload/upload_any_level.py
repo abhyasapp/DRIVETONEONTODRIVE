@@ -39,6 +39,7 @@ Usage:
 """
 
 import argparse
+import io
 import json
 import os
 import re
@@ -48,11 +49,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from dotenv import load_dotenv
+from psycopg2.extras import execute_values
 
 from utils.db import connect as db_connect
 
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload
+from googleapiclient.http import MediaIoBaseUpload
 
 load_dotenv()
 
@@ -168,6 +170,29 @@ def find_or_create_folder(drive, name, parent_id):
         return fid
 
 
+def preload_child_folders(drive, parent_id):
+    """Populate _folder_cache with every direct child folder under parent_id."""
+    token = None
+    while True:
+        def _list():
+            return drive.files().list(
+                q=(f"'{parent_id}' in parents and trashed = false "
+                   f"and mimeType = 'application/vnd.google-apps.folder'"),
+                fields="nextPageToken, files(id, name)",
+                pageSize=200,
+                pageToken=token,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            ).execute()
+        res = _retry(_list)
+        with _folder_cache_lock:
+            for f in res.get("files", []):
+                _folder_cache.setdefault((f["name"], parent_id), f["id"])
+        token = res.get("nextPageToken")
+        if not token:
+            break
+
+
 def list_folder_files(drive, folder_id):
     """{filename: file_id} of every non-folder child of folder_id."""
     out = {}
@@ -254,11 +279,17 @@ def meta_for(path, fname):
 def upload_one(args):
     local_path, fname, parent_id, existing_id = args
     drive = thread_drive()
-    media = MediaFileUpload(local_path, mimetype="application/json",
-                            resumable=False)
+    try:
+        with open(local_path, "rb") as fh:
+            raw = fh.read()
+    except OSError as e:
+        return fname, None, "error", str(e)
     try:
         if existing_id:
             def _update():
+                media = MediaIoBaseUpload(
+                    io.BytesIO(raw), mimetype="application/json", resumable=False
+                )
                 return drive.files().update(
                     fileId=existing_id,
                     body={"name": fname},
@@ -272,6 +303,9 @@ def upload_one(args):
         meta = {"name": fname, "parents": [parent_id]}
 
         def _create():
+            media = MediaIoBaseUpload(
+                io.BytesIO(raw), mimetype="application/json", resumable=False
+            )
             return drive.files().create(
                 body=meta, media_body=media, fields="id",
                 supportsAllDrives=True,
@@ -414,6 +448,7 @@ def upload_level(cur, conn, level_key, level_label, workers, dry_run,
     # ── Drive folder hierarchy ────────────────────────────────────────
     drive_main = thread_drive()
     level_drive_id = find_or_create_folder(drive_main, level_label, DRIVE_PARENT)
+    preload_child_folders(drive_main, level_drive_id)
 
     ch_parent_ids = {}
     for ch_key, (ch_folder_name, _ch_path) in chapter_folders.items():
@@ -421,9 +456,10 @@ def upload_level(cur, conn, level_key, level_label, workers, dry_run,
             drive_main, ch_folder_name, level_drive_id
         )
 
-    # subtopic subfolders — discovered from local disk
+    # subtopic subfolders — discovered from local disk (one list call per chapter)
     sub_parent_ids = {}     # (ch_key, sub_code) -> drive folder id
     for ch_key, (ch_folder_name, ch_path) in chapter_folders.items():
+        preload_child_folders(drive_main, ch_parent_ids[ch_key])
         for entry in sorted(os.listdir(ch_path)):
             full = os.path.join(ch_path, entry)
             if not os.path.isdir(full):
@@ -598,23 +634,14 @@ def upload_level(cur, conn, level_key, level_label, workers, dry_run,
                 print(f"    uploaded {done}/{len(tasks)}")
 
     created = updated = errors = 0
+    upsert_rows = []
     for i, (fname, file_id, action, err) in enumerate(results):
         if err:
             print(f"    ERROR {fname}: {err}")
             errors += 1
             continue
         dk = db_keys[i]
-        cur.execute("""
-            INSERT INTO export_files
-                (subtopic_id, source_label, part_number,
-                 drive_file_id, drive_parent_id, content_hash, last_uploaded_at)
-            VALUES (%s, %s, %s, %s, %s, %s, NOW())
-            ON CONFLICT (subtopic_id, source_label, part_number) DO UPDATE SET
-                drive_file_id    = EXCLUDED.drive_file_id,
-                drive_parent_id  = EXCLUDED.drive_parent_id,
-                content_hash     = EXCLUDED.content_hash,
-                last_uploaded_at = NOW()
-        """, (
+        upsert_rows.append((
             dk["subtopic_id"],
             dk["source_label"],
             dk["part"],
@@ -626,6 +653,25 @@ def upload_level(cur, conn, level_key, level_label, workers, dry_run,
             created += 1
         else:
             updated += 1
+
+    if upsert_rows:
+        execute_values(
+            cur,
+            """
+            INSERT INTO export_files
+                (subtopic_id, source_label, part_number,
+                 drive_file_id, drive_parent_id, content_hash, last_uploaded_at)
+            VALUES %s
+            ON CONFLICT (subtopic_id, source_label, part_number) DO UPDATE SET
+                drive_file_id    = EXCLUDED.drive_file_id,
+                drive_parent_id  = EXCLUDED.drive_parent_id,
+                content_hash     = EXCLUDED.content_hash,
+                last_uploaded_at = NOW()
+            """,
+            upsert_rows,
+            template="(%s, %s, %s, %s, %s, %s, NOW())",
+            page_size=200,
+        )
 
     conn.commit()
 

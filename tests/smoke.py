@@ -6,7 +6,7 @@ Checks:
   1. every .py file parses
   2. every pipeline step points at an existing module
   3. every in-repo import resolves to a real file
-  4. every third-party import is covered by requirements.txt
+  4. every third-party import is covered by pipeline/requirements.txt
   5. keyword JSON files are valid
 Exit code 1 on any problem (used as a CI gate before the real run).
 """
@@ -24,7 +24,7 @@ sys.path.insert(0, ROOT)
 SKIP_DIRS = {".git", "bootstrap", "logs", "__pycache__", "tests", "venv", ".venv"}
 LOCAL_PKGS = {d for d in os.listdir(ROOT)
               if os.path.isdir(d) and d not in SKIP_DIRS and not d.startswith(".")}
-PIP_FOR = {            # import root -> distribution name in requirements.txt
+PIP_FOR = {            # import root -> distribution name in pipeline/requirements.txt
     "psycopg2": "psycopg2-binary",
     "dotenv": "python-dotenv",
     "google": None,    # google.* handled below
@@ -53,7 +53,7 @@ def py_files():
 
 def requirements():
     names = set()
-    for line in open("requirements.txt", encoding="utf-8"):
+    for line in open("pipeline/requirements.txt", encoding="utf-8"):
         line = line.split("#")[0].strip()
         if line:
             names.add(re.split(r"[<>=!~\[ ]", line)[0].lower())
@@ -103,7 +103,7 @@ def main():
                     continue
                 dist = PIP_FOR.get(root, root).lower() if PIP_FOR.get(root, root) else root
                 if dist not in reqs:
-                    fail(f"{rel}: '{full}' not covered by requirements.txt ({dist})")
+                    fail(f"{rel}: '{full}' not covered by pipeline/requirements.txt ({dist})")
 
     print("[5] keyword JSON")
     for n in ("l5", "gk", "l7"):
