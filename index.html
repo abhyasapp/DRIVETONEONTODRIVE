@@ -179,6 +179,7 @@
     <button data-tab="review">Near duplicates</button>
     <button data-tab="questions">Questions</button>
     <button data-tab="reported">Reported</button>
+    <button data-tab="deferred">Classify deferred</button>
   </nav>
 
   <main id="content" tabindex="-1">
@@ -194,6 +195,7 @@
         <button class="button ghost" id="qaReported">Open reported</button>
         <button class="button ghost" id="qaDupes">Open duplicates</button>
         <button class="button ghost" id="qaReview">Open near duplicates</button>
+        <button class="button ghost" id="qaDeferred">Classify deferred</button>
         <button class="button ghost" id="qaRefresh">Refresh overview</button>
       </div>
       <h3>Where questions come from</h3>
@@ -343,6 +345,33 @@
         </div>
       </div>
       <div id="rList"><div class="empty">Not loaded yet.</div></div>
+    </section>
+
+    <section class="panel" id="tab-deferred" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Classify deferred questions</h2>
+          <div class="muted">Questions left as <code>mixedqn</code> (unclassified). Pick a real subtopic in the same chapter to move each question into.</div>
+        </div>
+        <div class="row">
+          <span class="status" id="dSummary" aria-live="polite"></span>
+          <button class="button ghost" id="dRefresh">Refresh</button>
+        </div>
+      </div>
+      <div class="filterbar">
+        <select id="dLevel" aria-label="Filter by level"><option value="">All levels</option></select>
+        <select id="dChapter" aria-label="Filter by chapter"><option value="">All chapters</option></select>
+        <input class="grow" id="dSearch" type="text" placeholder="Search question text" aria-label="Search deferred questions">
+        <button class="button ghost" id="dClear">Clear filters</button>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:12px">
+        <span class="status" id="dPos">0</span>
+        <div class="row">
+          <button class="button ghost" id="dPrev">‹ Prev</button>
+          <button class="button ghost" id="dNext">Next ›</button>
+        </div>
+      </div>
+      <div id="dList"><div class="empty">Not loaded yet.</div></div>
     </section>
   </main>
 
@@ -728,6 +757,7 @@
   $('#qaReported').onclick = () => switchTab('reported');
   $('#qaDupes').onclick = () => switchTab('dupes');
   $('#qaReview').onclick = () => switchTab('review');
+  $('#qaDeferred').onclick = () => switchTab('deferred');
   $('#qaRefresh').onclick = loadOverview;
 
   /* ---------------------------------------------------------------- verify */
@@ -2054,9 +2084,172 @@
   $('#rPrev').onclick = () => loadReported(Math.max(0, rOff - REPORT_PAGE));
   $('#rNext').onclick = () => loadReported(rOff + REPORT_PAGE);
 
+  /* ---------------------------------------------------------------- deferred classify */
+
+  const DEFERRED_PAGE = 25;
+  let dOff = 0, dToken = 0, dLoaded = [];
+  const dFilter = { level: '', chapter: '', q: '' };
+
+  async function loadDeferredLevels() {
+    const sel = $('#dLevel');
+    if (sel.options.length > 1) return;
+    const rows = await sql('SELECT id, level_key, label FROM levels ORDER BY id');
+    rows.forEach(r => {
+      const o = document.createElement('option');
+      o.value = r.id; o.textContent = r.label || r.level_key;
+      sel.appendChild(o);
+    });
+  }
+
+  async function loadDeferredChapters() {
+    const sel = $('#dChapter');
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">All chapters</option>';
+    const where = dFilter.level ? 'WHERE c.level_id = $1' : '';
+    const params = dFilter.level ? [Number(dFilter.level)] : [];
+    const rows = await sql(`SELECT c.id, c.chapter_key, c.chapter_name, l.level_key
+                            FROM chapters c JOIN levels l ON l.id = c.level_id
+                            ${where} ORDER BY l.id, c.id`, params);
+    rows.forEach(r => {
+      const o = document.createElement('option');
+      o.value = r.id; o.textContent = `${r.level_key} · ${r.chapter_key} ${r.chapter_name || ''}`.trim();
+      sel.appendChild(o);
+    });
+    if (prev) sel.value = prev;
+  }
+
+  async function loadDeferred(off) {
+    if (off != null) dOff = Math.max(0, off);
+    const token = ++dToken;
+    const target = $('#dList');
+    target.innerHTML = '<div class="empty loading">Loading…</div>';
+    await loadDeferredLevels();
+    try {
+      const params = [];
+      const where = ['st.code = \'mixedqn\''];
+      if (dFilter.level) { params.push(Number(dFilter.level)); where.push(`c.level_id = $${params.length}`); }
+      if (dFilter.chapter) { params.push(Number(dFilter.chapter)); where.push(`c.id = $${params.length}`); }
+      if (dFilter.q) { params.push(`%${dFilter.q}%`); where.push(`q.question_text ILIKE $${params.length}`); }
+      const wsql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+      const countRow = await sqlOne(`SELECT count(*)::int AS n
+        FROM question_subtopics qs JOIN subtopics st ON st.id = qs.subtopic_id
+        JOIN questions q ON q.id = qs.question_id
+        JOIN chapters c ON c.id = st.chapter_id
+        ${wsql}`, params);
+      const total = num(countRow.n);
+      const rows = await sql(`
+        SELECT qs.question_id, q.question_text, q.options, st.id AS mixed_subtopic,
+               c.id AS chapter_id, c.chapter_key, c.chapter_name,
+               l.level_key, l.label AS level_label, qs.classified_by
+        FROM question_subtopics qs JOIN subtopics st ON st.id = qs.subtopic_id
+        JOIN questions q ON q.id = qs.question_id
+        JOIN chapters c ON c.id = st.chapter_id
+        JOIN levels l ON l.id = c.level_id
+        ${wsql}
+        ORDER BY l.id, c.id, qs.question_id
+        LIMIT ${DEFERRED_PAGE} OFFSET $${params.length + 1}`, [...params, dOff]);
+      if (token !== dToken) return;
+      dLoaded = rows;
+      $('#dSummary').textContent = total ? `${fmt(total)} deferred question${total === 1 ? '' : 's'}` : 'No deferred questions match.';
+      $('#dPos').textContent = total ? `${dOff + 1}–${Math.min(dOff + DEFERRED_PAGE, total)} of ${fmt(total)}` : '0';
+      $('#dPrev').disabled = dOff <= 0;
+      $('#dNext').disabled = dOff + DEFERRED_PAGE >= total;
+      if (!rows.length) {
+        target.innerHTML = total ? '<div class="empty">Nothing on this page.</div>' : '<div class="empty">No deferred questions match the filters.</div>';
+        return;
+      }
+      target.innerHTML = rows.map(r => `
+        <div class="issue" style="flex-direction:column;align-items:stretch;gap:8px" data-qid="${r.question_id}">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <b>Q${esc(r.question_id)}</b>
+              <span class="muted"> · ${esc(r.level_key)} · ch ${esc(r.chapter_key)} ${esc(r.chapter_name || '')}</span>
+            </div>
+            <button class="button ghost" data-classify="${r.question_id}" data-chapter="${r.chapter_id}">Classify…</button>
+          </div>
+          <div class="muted" style="font-size:13px">${esc((r.question_text || '').slice(0, 180))}${(r.question_text || '').length > 180 ? '…' : ''}</div>
+          <div class="row" data-picker="${r.question_id}" hidden>
+            <select data-subpick="${r.question_id}" aria-label="Target subtopic"><option value="">Pick a subtopic…</option></select>
+            <button class="button primary" data-apply="${r.question_id}">Move</button>
+            <button class="button ghost" data-cancel="${r.question_id}">Cancel</button>
+          </div>
+        </div>`).join('');
+      target.querySelectorAll('[data-classify]').forEach(btn => {
+        btn.onclick = async () => {
+          const qid = btn.dataset.classify;
+          const chapterId = btn.dataset.chapter;
+          const picker = target.querySelector(`[data-picker="${qid}"]`);
+          const sel = target.querySelector(`[data-subpick="${qid}"]`);
+          picker.hidden = false;
+          btn.hidden = true;
+          if (sel.options.length <= 1) {
+            const subs = await sql(`SELECT id, code, title FROM subtopics WHERE chapter_id = $1 AND code <> 'mixedqn' ORDER BY id`, [Number(chapterId)]);
+            subs.forEach(s => {
+              const o = document.createElement('option');
+              o.value = s.id; o.textContent = `${s.code} — ${s.title || ''}`.trim();
+              sel.appendChild(o);
+            });
+            if (!subs.length) {
+              const o = document.createElement('option');
+              o.value = ''; o.textContent = '(no real subtopics in this chapter)';
+              o.disabled = true; sel.appendChild(o);
+            }
+          }
+        };
+      });
+      target.querySelectorAll('[data-cancel]').forEach(btn => {
+        btn.onclick = () => {
+          const qid = btn.dataset.cancel;
+          const picker = target.querySelector(`[data-picker="${qid}"]`);
+          const classifyBtn = target.querySelector(`[data-classify="${qid}"]`);
+          picker.hidden = true;
+          if (classifyBtn) classifyBtn.hidden = false;
+        };
+      });
+      target.querySelectorAll('[data-apply]').forEach(btn => {
+        btn.onclick = async () => {
+          const qid = btn.dataset.apply;
+          const sel = target.querySelector(`[data-subpick="${qid}"]`);
+          const targetSub = sel.value;
+          if (!targetSub) { alert('Pick a subtopic first.'); return; }
+          try {
+            await ensureReportColumns();
+            await sql(`UPDATE question_subtopics
+                      SET subtopic_id = $1, classified_by = 'manual', confidence = 100
+                      WHERE question_id = $2 AND subtopic_id IN (SELECT id FROM subtopics WHERE code = 'mixedqn')`,
+                      [Number(targetSub), Number(qid)]);
+            status($('#dSummary'), `Moved question ${qid} to subtopic ${targetSub}.`, 'good');
+            await loadDeferred(dOff);
+          } catch (error) { status($('#dSummary'), error.message, 'bad'); }
+        };
+      });
+    } catch (error) {
+      if (token === dToken) target.innerHTML = `<div class="callout error">${esc(error.message)}</div>`;
+    }
+  }
+
+  $('#dLevel').onchange = event => { dFilter.level = event.target.value; dFilter.chapter = ''; loadDeferredChapters(); loadDeferred(0); };
+  $('#dChapter').onchange = event => { dFilter.chapter = event.target.value; loadDeferred(0); };
+  $('#dSearch').oninput = event => {
+    dFilter.q = event.target.value.trim();
+    clearTimeout(window._dSearchTimer);
+    window._dSearchTimer = setTimeout(() => loadDeferred(0), 300);
+  };
+  $('#dClear').onclick = () => {
+    dFilter.level = ''; dFilter.chapter = ''; dFilter.q = '';
+    $('#dLevel').value = '';
+    $('#dChapter').value = '';
+    $('#dSearch').value = '';
+    loadDeferredChapters();
+    loadDeferred(0);
+  };
+  $('#dPrev').onclick = () => loadDeferred(Math.max(0, dOff - DEFERRED_PAGE));
+  $('#dNext').onclick = () => loadDeferred(dOff + DEFERRED_PAGE);
+  $('#dRefresh').onclick = () => { loadDeferredLevels(); loadDeferredChapters(); loadDeferred(dOff); };
+
   /* ---------------------------------------------------------------- tabs */
 
-  const TAB_NAMES = ['overview', 'verify', 'dupes', 'review', 'questions', 'reported'];
+  const TAB_NAMES = ['overview', 'verify', 'dupes', 'review', 'questions', 'reported', 'deferred'];
 
   // Real tablist semantics: roles, selection state, a single tab stop and
   // arrow/Home/End keys, so the console is usable without a mouse.
@@ -2118,6 +2311,7 @@
     if (name === 'review') loadReview(0);
     if (name === 'questions') loadQuestions(0);
     if (name === 'reported') loadReported(0);
+    if (name === 'deferred') loadDeferred(0);
   }
 
   /* ---------------------------------------------------------------- runs */
