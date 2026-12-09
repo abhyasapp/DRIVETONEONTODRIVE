@@ -429,6 +429,16 @@ def apply_one(cur, corr):
         row, why = find_match(cur, bq, bo, legacy_identity(bq, bo), corr.get("fileId"))
         if row is not None:
             why = "legacy_" + why
+    # A stale fileId (rotated Drive file) must not block a correction: fall
+    # back to a global search so the surviving question can still be fixed.
+    if row is None:
+        row, why = find_match(cur, bq, bo, before_id, None)
+        if row is not None:
+            why = "global_" + why
+    if row is None:
+        row, why = find_match(cur, bq, bo, legacy_identity(bq, bo), None)
+        if row is not None:
+            why = "global_legacy_" + why
     if row is None:
         cur.execute("""
             INSERT INTO correction_backlog (uid, corrected_at, correction, reason)

@@ -188,6 +188,14 @@
         <button class="button ghost" id="overviewRefresh">Refresh</button>
       </div>
       <div class="cards" id="overviewCards"><div class="empty loading">Loading…</div></div>
+      <h3>Quick actions</h3>
+      <div class="row" id="overviewActions" style="margin-bottom:14px">
+        <button class="button primary" id="qaVerify">Run verification</button>
+        <button class="button ghost" id="qaReported">Open reported</button>
+        <button class="button ghost" id="qaDupes">Open duplicates</button>
+        <button class="button ghost" id="qaReview">Open near duplicates</button>
+        <button class="button ghost" id="qaRefresh">Refresh overview</button>
+      </div>
       <h3>Where questions come from</h3>
       <div id="overviewLevels" class="muted">Loading…</div>
       <h3>Classification sources</h3>
@@ -271,6 +279,10 @@
       </div>
       <details id="corrHistory" style="margin-bottom:14px">
         <summary class="muted" style="cursor:pointer">Recent corrections (undo)</summary>
+        <div class="row" style="margin:8px 0;gap:8px">
+          <button class="button ghost" id="corrExport">Export corrections (CSV)</button>
+          <span class="muted">Includes Drive file id, question id, before→after text and answer.</span>
+        </div>
         <div id="corrList" class="muted" style="margin-top:8px">Open to load.</div>
       </details>
       <div class="row" style="margin-bottom:14px">
@@ -282,6 +294,7 @@
           <option value="dupes">Duplicate members</option>
           <option value="corrected">Human-corrected</option>
         </select>
+        <button class="button ghost" id="qClear">Clear filters</button>
       </div>
       <div id="qList"><div class="empty loading">Loading…</div></div>
     </section>
@@ -316,6 +329,11 @@
           <option value="old">Oldest first</option>
         </select>
         <button class="button ghost" id="rClear">Clear filters</button>
+      </div>
+      <div class="row" style="margin-bottom:12px;gap:8px">
+        <button class="button ghost" id="rResolveAll">Resolve all open</button>
+        <button class="button ghost" id="rReopenAll">Reopen all resolved</button>
+        <button class="button ghost" id="rExport">Export this page</button>
       </div>
       <div class="row" style="justify-content:space-between;margin-bottom:12px">
         <span class="status" id="rPos">0</span>
@@ -394,6 +412,21 @@
     return Number.isFinite(parsed) ? parsed : 0;
   };
   const fmt = value => num(value).toLocaleString();
+  const downloadCsv = (filename, rows) => {
+    if (!rows || !rows.length) return false;
+    const header = Object.keys(rows[0]);
+    const csv = [header.join(',')].concat(rows.map(row => header.map(key => {
+      const value = row[key] === null || row[key] === undefined ? '' : String(row[key]).replace(/"/g, '""');
+      return /[",\n]/.test(value) ? `"${value}"` : value;
+    }).join(','))).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url; link.download = filename;
+    document.body.appendChild(link); link.click(); document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return true;
+  };
   const Identity = window.AbhyasIdentity;
 
   const JSON_COLUMNS = new Set(['options', 'options_snapshot', 'matched_keywords', 'raw', 'snapshot', 'correct', 'q1_options', 'q2_options']);
@@ -691,6 +724,11 @@
     }
   }
   $('#overviewRefresh').onclick = loadOverview;
+  $('#qaVerify').onclick = () => switchTab('verify');
+  $('#qaReported').onclick = () => switchTab('reported');
+  $('#qaDupes').onclick = () => switchTab('dupes');
+  $('#qaReview').onclick = () => switchTab('review');
+  $('#qaRefresh').onclick = loadOverview;
 
   /* ---------------------------------------------------------------- verify */
 
@@ -759,11 +797,26 @@
       return `<div class="issue ${bad}">
         <div><div><b>${esc(row.title)}</b></div><div class="muted">${esc(row.error || row.hint)}</div></div>
         <span class="n">${row.error ? '—' : fmt(row.count)}</span>
+        ${row.id === 'deferred' ? `<button class="button ghost" data-transfer="1">Transfer to subtopic</button>` : ''}
         ${row.view ? `<button class="button ghost" data-view="${esc(row.view)}">Inspect</button>` : ''}
       </div>`;
     }).join('');
     $$('#verifyList [data-view]').forEach(button => {
       button.onclick = () => switchTab(button.dataset.view);
+    });
+    $$('#verifyList [data-transfer]').forEach(button => {
+      button.onclick = async () => {
+        const value = prompt('Target subtopic id (same chapter as the deferred rows):');
+        if (!value) return;
+        try {
+          const row = await sqlOne('SELECT abhyas_transfer_deferred($1) AS result', [Number(value)]);
+          const moved = row && row.result ? row.result.moved : 0;
+          status($('#verifyBanner'), `Moved ${moved} deferred classification(s) to subtopic ${value}.`, 'good');
+          await runVerify();
+        } catch (error) {
+          status($('#verifyBanner'), error.message, 'bad');
+        }
+      };
     });
   }
   // A double click used to fire the whole check list twice, doubling every
@@ -1432,6 +1485,11 @@
   $('#qPrev').onclick = () => loadQuestions(state.qOffset - 25);
   $('#qNext').onclick = () => loadQuestions(state.qOffset + 25);
   $('#qOnly').onchange = event => { state.qOnly = event.target.value; loadQuestions(0); };
+  $('#qClear').onclick = () => {
+    state.qSearch = ''; state.qLevel = ''; state.qOnly = '';
+    $('#qSearch').value = ''; $('#qLevel').value = ''; $('#qOnly').value = '';
+    loadQuestions(0);
+  };
   $('#qLevel').onchange = event => { state.qLevel = event.target.value; loadQuestions(0); };
   let searchTimer = null;
   $('#qSearch').oninput = event => {
@@ -1576,6 +1634,25 @@
     } catch (error) { target.textContent = error.message; }
   }
   $('#corrHistory').addEventListener('toggle', event => { if (event.target.open) loadCorrections(); });
+  $('#corrExport').onclick = async () => {
+    try {
+      const rows = await sql(`
+        SELECT ac.id AS correction_id, ac.question_id, ac.stable_qn_id, ac.created_at, ac.actor,
+               f.file_id AS drive_file_id, q.source_question_key,
+               ac.before_snapshot->>'question_text' AS before_text,
+               ac.after_snapshot->>'question_text'  AS after_text,
+               ac.before_snapshot->>'correct_index' AS before_answer,
+               ac.after_snapshot->>'correct_index'  AS after_answer,
+               ac.before_snapshot->>'explanation'   AS before_explanation,
+               ac.after_snapshot->>'explanation'    AS after_explanation,
+               ac.reverted_at
+        FROM admin_corrections ac
+        LEFT JOIN questions q ON q.id = ac.question_id
+        LEFT JOIN files f ON f.id = q.file_ref_id
+        ORDER BY ac.id DESC`);
+      if (!downloadCsv('corrections.csv', rows)) { alert('No corrections to export.'); return; }
+    } catch (error) { alert(error.message); }
+  };
 
   $('#qnOpen').onclick = openByQnId;
   $('#qnLookup').addEventListener('keydown', event => { if (event.key === 'Enter') openByQnId(); });
@@ -1641,6 +1718,7 @@
   const REPORT_PAGE = 25;
   let rOff = 0;
   let rToken = 0;
+  let rLoadedRows = [];
   let rFacetsLoaded = false;
   const rFilter = { q: '', status: '', reason: '', section: '', link: '', sort: 'new' };
   const rExpanded = new Set();
@@ -1904,6 +1982,7 @@
         LIMIT ${REPORT_PAGE} OFFSET $${filter.params.length + 1}`,
         [...filter.params, rOff]);
       if (token !== rToken) return;
+      rLoadedRows = rows;
 
       $('#rSummary').textContent = total
         ? `${fmt(total)} report${total === 1 ? '' : 's'} match the filters`
@@ -1949,6 +2028,29 @@
     loadReported(0);
   };
   $('#rRefresh').onclick = () => { loadReported(rOff); loadReportedSummary(); };
+  $('#rResolveAll').onclick = async () => {
+    if (!confirm('Resolve every open report? They will be marked resolved and flagged for push-back.')) return;
+    try {
+      await ensureReportColumns();
+      await sql(`UPDATE reported_questions SET status='resolved', resolved_at=now(), resolved_by='console', backend_dirty=true WHERE status IS DISTINCT FROM 'resolved'`);
+      status($('#rSummary'), 'All open reports resolved.', 'good');
+      loadReported(rOff); loadReportedSummary();
+    } catch (error) { status($('#rSummary'), error.message, 'bad'); }
+  };
+  $('#rReopenAll').onclick = async () => {
+    if (!confirm('Reopen every resolved report?')) return;
+    try {
+      await ensureReportColumns();
+      await sql(`UPDATE reported_questions SET status='open', resolved_at=NULL, resolved_by=NULL, backend_dirty=true WHERE status='resolved'`);
+      status($('#rSummary'), 'All resolved reports reopened.', 'good');
+      loadReported(rOff); loadReportedSummary();
+    } catch (error) { status($('#rSummary'), error.message, 'bad'); }
+  };
+  $('#rExport').onclick = () => {
+    if (!downloadCsv('reported_questions.csv', rLoadedRows || [])) {
+      status($('#rSummary'), 'Nothing to export.', 'bad');
+    }
+  };
   $('#rPrev').onclick = () => loadReported(Math.max(0, rOff - REPORT_PAGE));
   $('#rNext').onclick = () => loadReported(rOff + REPORT_PAGE);
 

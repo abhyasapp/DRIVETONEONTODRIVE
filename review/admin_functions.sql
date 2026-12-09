@@ -1040,6 +1040,47 @@ BEGIN
 END
 $fn$;
 
+-- Transfer deferred classifications to a real subtopic.
+-- Moves every question_subtopics row that was left as 'deferred' (LLM outage
+-- leftovers) and whose current subtopic belongs to the same chapter as the
+-- target subtopic, reassigning it to the target subtopic and marking it
+-- 'manual'. Rows in other chapters are untouched, so a transfer can never
+-- leak a question into the wrong chapter. Returns the number moved.
+CREATE OR REPLACE FUNCTION abhyas_transfer_deferred(
+    p_target_subtopic bigint,
+    p_actor           text DEFAULT 'console'
+) RETURNS jsonb
+LANGUAGE plpgsql AS $fn$
+DECLARE
+    v_chapter_id bigint;
+    v_moved      integer := 0;
+BEGIN
+    SELECT s.chapter_id INTO v_chapter_id
+      FROM subtopics s WHERE s.id = p_target_subtopic;
+    IF v_chapter_id IS NULL THEN
+        RAISE EXCEPTION 'target subtopic % does not exist', p_target_subtopic;
+    END IF;
+
+    WITH moved AS (
+        UPDATE question_subtopics qs
+           SET subtopic_id = p_target_subtopic,
+               classified_by = 'manual',
+               confidence = NULL,
+               matched_keywords = NULL
+         WHERE qs.classified_by = 'deferred'
+           AND EXISTS (SELECT 1 FROM subtopics s
+                        WHERE s.id = qs.subtopic_id
+                          AND s.chapter_id = v_chapter_id)
+        RETURNING qs.question_id
+    )
+    SELECT count(*)::int INTO v_moved FROM moved;
+
+    RETURN jsonb_build_object('ok', true, 'moved', v_moved,
+        'target_subtopic', p_target_subtopic, 'chapter_id', v_chapter_id,
+        'actor', coalesce(p_actor, 'console'));
+END
+$fn$;
+
 -- Undo one admin correction. Only the NEWEST un-reverted correction of a
 -- question can be undone, and only while the question still holds exactly
 -- what that correction wrote (a later merge/edit blocks it instead of being

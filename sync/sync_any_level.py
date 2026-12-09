@@ -697,11 +697,23 @@ def hard_delete_file(cur, file_ref_id):
 
 
 def ensure_book(cur, chapter_id, book_name):
+    # Match case-insensitively so a renamed book folder ("RK SHRESTHA" ->
+    # "RK Shrestha") reuses the existing row instead of creating a duplicate.
+    cur.execute("""
+        SELECT id FROM books
+        WHERE chapter_id = %s AND lower(btrim(book_name)) = lower(btrim(%s))
+        ORDER BY (SELECT COUNT(*) FROM files f WHERE f.book_id = books.id) DESC,
+                 id
+        LIMIT 1
+    """, (chapter_id, book_name))
+    row = cur.fetchone()
+    if row:
+        cur.execute("UPDATE books SET book_name = %s WHERE id = %s",
+                    (book_name, row[0]))
+        return row[0]
     cur.execute("""
         INSERT INTO books (chapter_id, book_name)
         VALUES (%s, %s)
-        ON CONFLICT (chapter_id, book_name)
-        DO UPDATE SET book_name = EXCLUDED.book_name
         RETURNING id
     """, (chapter_id, book_name))
     return cur.fetchone()[0]
