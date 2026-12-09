@@ -1269,6 +1269,12 @@ def process_level(level_key, pool, db, retry_deferred):
 
         print(f"  Ch {ch_key} ({ch_name}): {len(rows)} to classify")
 
+        # Keep only this chapter's subtopic codes in the hints, so the
+        # classifier never sees codes from other chapters (avoids HINT-MISMATCH).
+        chapter_codes = {code for code, _ in subtopics}
+        chapter_hints = {code: kws for code, kws in keyword_hints.items()
+                         if code in chapter_codes}
+
         q_list = []
         for qid, qtext, opts in rows:
             if isinstance(opts, str):
@@ -1282,7 +1288,7 @@ def process_level(level_key, pool, db, retry_deferred):
 
         c, d = classify_chapter(
             pool, db, ch_name, subtopics,
-            q_list, code_to_id, keyword_hints, chapter_key=ch_key,
+            q_list, code_to_id, chapter_hints, chapter_key=ch_key,
         )
         total_classified += c
         total_deferred += d
