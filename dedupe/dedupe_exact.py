@@ -29,7 +29,7 @@ load_dotenv()
 ADVISORY_LOCK = 0x64656475706571
 STATEMENT_TIMEOUT = "30min"
 CHUNK_SIZE = 5000
-DELETE_CHUNK = 500
+DELETE_CHUNK = 25
 
 CHAPTER_JOIN = """FROM questions q
         JOIN files f ON f.id = q.file_ref_id
