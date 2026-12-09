@@ -1053,13 +1053,34 @@ CREATE OR REPLACE FUNCTION abhyas_transfer_deferred(
 LANGUAGE plpgsql AS $fn$
 DECLARE
     v_chapter_id bigint;
+    v_code       text;
     v_moved      integer := 0;
+    v_deduped    integer := 0;
 BEGIN
-    SELECT s.chapter_id INTO v_chapter_id
+    SELECT s.chapter_id, s.code INTO v_chapter_id, v_code
       FROM subtopics s WHERE s.id = p_target_subtopic;
     IF v_chapter_id IS NULL THEN
         RAISE EXCEPTION 'target subtopic % does not exist', p_target_subtopic;
     END IF;
+    IF v_code = 'mixedqn' THEN
+        RAISE EXCEPTION 'target subtopic % cannot be mixedqn', p_target_subtopic;
+    END IF;
+
+    WITH deduped AS (
+        DELETE FROM question_subtopics qs
+         WHERE qs.classified_by = 'deferred'
+           AND EXISTS (SELECT 1 FROM questions q
+                        WHERE q.id = qs.question_id
+                          AND q.canonical_id IS NULL)
+           AND EXISTS (SELECT 1 FROM subtopics s
+                        WHERE s.id = qs.subtopic_id
+                          AND s.chapter_id = v_chapter_id)
+           AND EXISTS (SELECT 1 FROM question_subtopics dup
+                        WHERE dup.question_id = qs.question_id
+                          AND dup.subtopic_id = p_target_subtopic)
+        RETURNING qs.question_id
+    )
+    SELECT count(*)::int INTO v_deduped FROM deduped;
 
     WITH moved AS (
         UPDATE question_subtopics qs
@@ -1068,6 +1089,9 @@ BEGIN
                confidence = NULL,
                matched_keywords = NULL
          WHERE qs.classified_by = 'deferred'
+           AND EXISTS (SELECT 1 FROM questions q
+                        WHERE q.id = qs.question_id
+                          AND q.canonical_id IS NULL)
            AND EXISTS (SELECT 1 FROM subtopics s
                         WHERE s.id = qs.subtopic_id
                           AND s.chapter_id = v_chapter_id)
@@ -1075,7 +1099,7 @@ BEGIN
     )
     SELECT count(*)::int INTO v_moved FROM moved;
 
-    RETURN jsonb_build_object('ok', true, 'moved', v_moved,
+    RETURN jsonb_build_object('ok', true, 'moved', v_moved + v_deduped,
         'target_subtopic', p_target_subtopic, 'chapter_id', v_chapter_id,
         'actor', coalesce(p_actor, 'console'));
 END

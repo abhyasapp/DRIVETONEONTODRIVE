@@ -1,0 +1,12 @@
+{
+  "name": "abhyas-data-console",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node tests/test_console_identity.mjs && node tests/test_apps_script.mjs",
+    "lint": "node --check server.js && node --check review/identity.js && node --check review/sqlsplit.js && node --check tests/test_console_identity.mjs && node --check tests/test_admin_sql.mjs && node --check tests/test_reported_sql.mjs && node --check tests/test_apps_script.mjs"
+  }
+}

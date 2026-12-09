@@ -50,10 +50,10 @@ function check(label, condition, detail) {
 const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
 
 const SCHEMA = `
-CREATE TABLE chapters (id bigserial PRIMARY KEY, chapter_name text, level_id bigint);
+CREATE TABLE chapters (id bigserial PRIMARY KEY, chapter_key text, chapter_name text, level_id bigint);
 CREATE TABLE books (id bigserial PRIMARY KEY, chapter_id bigint REFERENCES chapters(id), book_name text);
 CREATE TABLE files (id bigserial PRIMARY KEY, book_id bigint REFERENCES books(id), subtopic text, file_id text);
-CREATE TABLE subtopics (id bigserial PRIMARY KEY, code text, title text);
+CREATE TABLE subtopics (id bigserial PRIMARY KEY, chapter_id bigint REFERENCES chapters(id), code text, title text);
 CREATE TABLE questions (
     id bigserial PRIMARY KEY,
     question_number integer,
@@ -106,7 +106,7 @@ CREATE TABLE dedupe_review_candidates (
     CHECK (q1_id < q2_id),
     CHECK (status IN ('pending', 'merged', 'rejected'))
 );
-CREATE TABLE levels (id bigserial PRIMARY KEY, level_key text);
+CREATE TABLE levels (id bigserial PRIMARY KEY, level_key text, label text);
 CREATE TABLE applied_corrections (
     uid text NOT NULL, corrected_at timestamptz NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now(), matched_by text,
@@ -141,11 +141,15 @@ check('admin_functions.sql splits into executable statements', statements.length
   statements.length);
 
 await db.exec(`
-INSERT INTO chapters (id, chapter_name) VALUES (1, 'Surveying'), (2, 'Hydraulics');
+INSERT INTO chapters (id, chapter_key, chapter_name) VALUES (1, '1', 'Surveying'), (2, '2', 'Hydraulics');
 INSERT INTO books (id, chapter_id, book_name) VALUES (1, 1, 'Sunil Sah'), (2, 2, 'RK Shrestha');
 INSERT INTO files (id, book_id, subtopic, file_id) VALUES
     (1, 1, 'Chain survey', 'drive-1'), (2, 2, 'Flow', 'drive-2');
-INSERT INTO subtopics (id, code, title) VALUES (1, 'cs1', 'Chain survey'), (2, 'h1', 'Flow');
+INSERT INTO subtopics (id, chapter_id, code, title) VALUES
+    (1, 1, 'cs1', 'Chain survey'),
+    (2, 2, 'h1', 'Flow'),
+    (3, 1, 'mixedqn', 'Unclassified'),
+    (4, 2, 'mixedqn', 'Unclassified');
 `);
 
 const NEWTON = JSON.stringify(['Newton', 'Joule', 'Watt', 'Pascal']);
@@ -426,8 +430,9 @@ const consoleQueries = [
     ORDER BY q.id DESC
     LIMIT 25 OFFSET $3`, ['%console%', 'level5', 0]],
   ['editor lookup', `
-    SELECT q.id, q.question_number, q.question_text, q.options, q.correct_index,
-           q.correct_text, q.explanation, q.identity_key, q.source_question_key,
+    SELECT q.id, q.stable_qn_id, q.question_number, q.question_text, q.options, q.correct_index,
+           q.correct_text, q.explanation, q.identity_key, q.source_identity,
+           q.source_question_key,
            q.raw, b.book_name, f.subtopic, c.id AS chapter_id, c.chapter_name
     FROM questions q
     LEFT JOIN files f ON f.id = q.file_ref_id
@@ -801,6 +806,76 @@ try {
     const hist = await rows(m[0]);
     check('history query runs and flags nothing undoable once everything is undone',
       hist.length >= 2 && hist.filter(r => r.undoable === true).length === 0, hist.map(r => [r.id, r.undoable]));
+  }
+
+  // verbatim editor query includes stable_qn_id
+  const edMatch = html.match(/SELECT q\.id, q\.stable_qn_id, q\.question_number, q\.question_text, q\.options, q\.correct_index,\s+q\.correct_text, q\.explanation, q\.identity_key[\s\S]*?WHERE q\.id = \$1/);
+  check('openEditor query selects stable_qn_id', Boolean(edMatch));
+  if (edMatch) {
+    const edRow = (await rows(edMatch[0], [live]))[0];
+    check('openEditor returns stable_qn_id', edRow && edRow.stable_qn_id === '50011.110001', edRow);
+  }
+
+  // ---- Classify deferred tab SQL & abhyas_transfer_deferred ----------------
+  await db.exec("UPDATE levels SET label = 'Level 5' WHERE id = 1; UPDATE levels SET label = 'Level 7' WHERE id = 2;");
+  const defOne = await insertQuestion({ fileRef: 1, text: 'Deferred ch1 q1', number: 101, sourceKey: 'def:1', identity: 'def-1' });
+  const defTwo = await insertQuestion({ fileRef: 1, text: 'Auto mixed ch1 q2', number: 102, sourceKey: 'def:2', identity: 'def-2' });
+  const defThree = await insertQuestion({ fileRef: 2, text: 'Deferred ch2 q3', number: 103, sourceKey: 'def:3', identity: 'def-3' });
+  const defMerged = await insertQuestion({ fileRef: 1, text: 'Merged duplicate deferred', number: 104, sourceKey: 'def:4', identity: 'def-4' });
+  await db.query('UPDATE questions SET canonical_id = $1 WHERE id = $2', [defOne, defMerged]);
+  await db.exec(`
+    INSERT INTO question_subtopics (question_id, subtopic_id, confidence, classified_by)
+    VALUES (${defOne}, 3, 0, 'deferred'),
+           (${defTwo}, 3, 0, 'auto'),
+           (${defThree}, 4, 0, 'deferred'),
+           (${defMerged}, 3, 0, 'deferred');
+  `);
+
+  const defLevelsSql = html.match(/SELECT id, level_key, label FROM levels ORDER BY id/);
+  const defChaptersSql = html.match(/SELECT c\.id, c\.chapter_key, c\.chapter_name, l\.level_key[\s\S]*?ORDER BY l\.id, c\.id/);
+  const defSubsSql = html.match(/SELECT id, code, title FROM subtopics WHERE chapter_id = \$1 AND code <> 'mixedqn' ORDER BY id/);
+  const defListMatch = html.match(/SELECT qs\.question_id, q\.stable_qn_id,[\s\S]*?LIMIT \$\{DEFERRED_PAGE\} OFFSET \$\$\{params\.length \+ 1\}/);
+  const defMoveMatch = html.match(/const DEFERRED_MOVE_SQL = `([\s\S]*?)`;/);
+  check('deferred SQL statements present in index.html', Boolean(defLevelsSql && defChaptersSql && defSubsSql && defListMatch && defMoveMatch));
+
+  if (defLevelsSql && defChaptersSql && defSubsSql && defListMatch && defMoveMatch) {
+    const lvls = await rows(defLevelsSql[0]);
+    const chaps = await rows(defChaptersSql[0].replace('${where}', ''));
+    const ch1Subs = await rows(defSubsSql[0], [1]);
+    check('deferred levels & chapters queries run', lvls.length === 2 && chaps.length === 2, { lvls, chaps });
+    check('deferred subtopics exclude mixedqn', ch1Subs.length === 1 && ch1Subs[0].code === 'cs1', ch1Subs);
+
+    const defListSql = defListMatch[0]
+      .replace('${wsql}', "WHERE st.code = 'mixedqn' AND q.canonical_id IS NULL")
+      .replace('${DEFERRED_PAGE}', '25')
+      .replace('$${params.length + 1}', '$1');
+    const listedDef = await rows(defListSql, [0]);
+    check('deferred list query excludes merged canonical copies', listedDef.length === 3 && !listedDef.some(r => Number(r.question_id) === Number(defMerged)), listedDef);
+
+    // Cross-chapter move must do nothing (subtopic 1 belongs to chapter 1, defThree belongs to chapter 2)
+    const crossMove = (await rows(defMoveMatch[1], [1, [defThree]]))[0];
+    check('DEFERRED_MOVE_SQL blocks cross-chapter move', crossMove.moved === 0 && crossMove.deduped === 0, crossMove);
+
+    // Moving to mixedqn itself must do nothing
+    const mixedMove = (await rows(defMoveMatch[1], [3, [defOne]]))[0];
+    check('DEFERRED_MOVE_SQL blocks mixedqn target', mixedMove.moved === 0 && mixedMove.deduped === 0, mixedMove);
+
+    // Move defTwo ('auto' in chapter 1) into subtopic 1
+    const singleMove = (await rows(defMoveMatch[1], [1, [defTwo]]))[0];
+    check('DEFERRED_MOVE_SQL moves same-chapter mixedqn question', singleMove.moved === 1, singleMove);
+    const afterSingle = (await rows('SELECT subtopic_id, classified_by, confidence, matched_keywords FROM question_subtopics WHERE question_id = $1', [defTwo]))[0];
+    check('moved row is manual with null confidence/keywords',
+      Number(afterSingle.subtopic_id) === 1 && afterSingle.classified_by === 'manual' && afterSingle.confidence === null && afterSingle.matched_keywords === null,
+      afterSingle);
+
+    // abhyas_transfer_deferred: moves defOne (deferred in ch1) and leaves defThree (ch2) untouched
+    let mixedErr = false;
+    try { await rows('SELECT abhyas_transfer_deferred(3)'); } catch { mixedErr = true; }
+    check('abhyas_transfer_deferred rejects mixedqn target', mixedErr);
+    const xfer = (await rows('SELECT abhyas_transfer_deferred(1, $1) AS r', ['tester']))[0].r;
+    check('abhyas_transfer_deferred moves only chapter-matched deferred rows', xfer.moved === 1, xfer);
+    const ch2Left = await rows('SELECT subtopic_id, classified_by FROM question_subtopics WHERE question_id = $1', [defThree]);
+    check('other chapter deferred row stays untouched', Number(ch2Left[0].subtopic_id) === 4 && ch2Left[0].classified_by === 'deferred', ch2Left);
   }
 } catch (error) {
   check('direct correction path', false, error.message);

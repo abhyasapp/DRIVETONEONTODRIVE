@@ -111,7 +111,7 @@
     /* ---- reported questions ---- */
     .filterbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:14px 0 16px}
     .filterbar .grow{flex:1 1 240px}
-    .filterbar select{width:auto;min-width:128px}
+    .filterbar select{width:auto;min-width:128px;max-width:100%}
     .rep{background:#0f1a2b;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
     .rep:hover{border-color:#33507a}
     .rep .rep-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px}
@@ -127,7 +127,14 @@
     .opt .tag{float:right;margin-left:10px;font-size:11px;color:var(--muted)}
     .opt .tag.right{color:var(--green)}.opt .tag.wrong{color:var(--yellow)}
     .button.tiny{padding:5px 11px;font-size:13px;border-radius:8px}
-    @media(max-width:760px){.rep-grid{grid-template-columns:1fr}}
+    .def-card{background:#0f1a2b;border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:10px}
+    .def-card:hover{border-color:#33507a}
+    .def-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px}
+    .def-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+    .def-meta input[type=checkbox]{width:16px;height:16px;accent-color:#4d83e0;cursor:pointer}
+    .def-batch{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:12px;border-radius:11px;background:#101c31;border:1px solid #2b446c}
+    .def-batch select{width:auto;min-width:220px;max-width:100%;flex:1 1 220px}
+    @media(max-width:760px){.rep-grid{grid-template-columns:1fr}.filterbar select,.def-batch select{width:100%;min-width:0;max-width:100%;flex:1 1 100%}}
     dialog[open]{animation:pop .14s ease-out}
     @keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
@@ -351,25 +358,42 @@
       <div class="panel-head">
         <div>
           <h2>Classify deferred questions</h2>
-          <div class="muted">Questions left as <code>mixedqn</code> (unclassified). Pick a real subtopic in the same chapter to move each question into.</div>
+          <div class="muted">Questions left as <code>mixedqn</code> (unclassified or LLM-deferred). Inspect the stem and options, then move single or selected same-chapter questions to a real subtopic.</div>
         </div>
         <div class="row">
-          <span class="status" id="dSummary" aria-live="polite"></span>
+          <span class="status" id="dSummary"></span>
           <button class="button ghost" id="dRefresh">Refresh</button>
         </div>
       </div>
       <div class="filterbar">
         <select id="dLevel" aria-label="Filter by level"><option value="">All levels</option></select>
         <select id="dChapter" aria-label="Filter by chapter"><option value="">All chapters</option></select>
-        <input class="grow" id="dSearch" type="text" placeholder="Search question text" aria-label="Search deferred questions">
+        <select id="dSource" aria-label="Filter by source">
+          <option value="">All mixedqn sources</option>
+          <option value="deferred">Deferred (LLM failed)</option>
+          <option value="auto">Auto (keyword tie / unmatched)</option>
+        </select>
+        <input class="grow" id="dSearch" type="text" placeholder="Search question text or qn id" aria-label="Search deferred questions">
         <button class="button ghost" id="dClear">Clear filters</button>
       </div>
-      <div class="row" style="justify-content:space-between;margin-bottom:12px">
-        <span class="status" id="dPos">0</span>
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="row">
+          <label class="row muted" style="gap:6px;cursor:pointer;font-size:13px">
+            <input type="checkbox" id="dSelectAll"> Select page
+          </label>
+          <span class="status" id="dPos">0</span>
+        </div>
         <div class="row">
           <button class="button ghost" id="dPrev">‹ Prev</button>
           <button class="button ghost" id="dNext">Next ›</button>
         </div>
+      </div>
+      <div class="status" id="dActionStatus" aria-live="polite" style="margin-bottom:8px"></div>
+      <div class="def-batch" id="dBatchBar" hidden>
+        <span class="status" id="dBatchLabel">0 selected</span>
+        <select id="dBatchSub" aria-label="Target subtopic for selected questions"><option value="">Pick target subtopic…</option></select>
+        <button class="button primary tiny" id="dBatchApply">Move selected</button>
+        <button class="button ghost tiny" id="dBatchClear">Clear selection</button>
       </div>
       <div id="dList"><div class="empty">Not loaded yet.</div></div>
     </section>
@@ -767,8 +791,8 @@
     { id: 'range', title: 'Answer index out of range', hint: 'correct_index points outside the options array', query: `SELECT count(*)::int AS n FROM questions WHERE canonical_id IS NULL AND correct_index IS NOT NULL AND ${OPTION_COUNT} > 0 AND (correct_index < 0 OR correct_index >= ${OPTION_COUNT})` },
     { id: 'options', title: 'Questions with no options', hint: 'options missing or an empty array', query: `SELECT count(*)::int AS n FROM questions WHERE canonical_id IS NULL AND ${OPTION_COUNT} = 0` },
     { id: 'links', title: 'Questions without subtopic links', hint: 'they cannot appear in a chapter export', view: 'questions', query: `SELECT count(*)::int AS n FROM questions q WHERE q.canonical_id IS NULL AND NOT EXISTS (SELECT 1 FROM question_subtopics qs WHERE qs.question_id = q.id)` },
-    { id: 'deferred', title: 'Deferred classifications', hint: 'leftovers from an LLM outage; rerun classification', query: `SELECT count(*)::int AS n FROM question_subtopics WHERE classified_by = 'deferred'` },
-    { id: 'mixed', title: 'Unclassified (mixedqn)', hint: 'neither keyword nor model classifier placed these', query: `SELECT count(*)::int AS n FROM question_subtopics qs JOIN subtopics st ON st.id = qs.subtopic_id WHERE st.code = 'mixedqn'` },
+    { id: 'deferred', title: 'Deferred classifications', hint: 'leftovers from an LLM outage; inspect or transfer in Classify deferred', view: 'deferred', filter: 'deferred', query: `SELECT count(*)::int AS n FROM question_subtopics qs JOIN questions q ON q.id = qs.question_id WHERE q.canonical_id IS NULL AND qs.classified_by = 'deferred'` },
+    { id: 'mixed', title: 'Unclassified (mixedqn)', hint: 'neither keyword nor model classifier placed these', view: 'deferred', query: `SELECT count(*)::int AS n FROM question_subtopics qs JOIN questions q ON q.id = qs.question_id JOIN subtopics st ON st.id = qs.subtopic_id WHERE q.canonical_id IS NULL AND st.code = 'mixedqn'` },
     { id: 'orphans_q', title: 'Orphan questions', hint: 'question points at a missing file', query: `SELECT count(*)::int AS n FROM questions q LEFT JOIN files f ON f.id = q.file_ref_id WHERE f.id IS NULL` },
     { id: 'orphans_f', title: 'Orphan files', hint: 'file points at a missing book', query: `SELECT count(*)::int AS n FROM files f LEFT JOIN books b ON b.id = f.book_id WHERE b.id IS NULL` },
     { id: 'orphans_b', title: 'Orphan books', hint: 'book points at a missing chapter', query: `SELECT count(*)::int AS n FROM books b LEFT JOIN chapters c ON c.id = b.chapter_id WHERE c.id IS NULL` },
@@ -827,12 +851,19 @@
       return `<div class="issue ${bad}">
         <div><div><b>${esc(row.title)}</b></div><div class="muted">${esc(row.error || row.hint)}</div></div>
         <span class="n">${row.error ? '—' : fmt(row.count)}</span>
-        ${row.id === 'deferred' ? `<button class="button ghost" data-transfer="1">Transfer to subtopic</button>` : ''}
-        ${row.view ? `<button class="button ghost" data-view="${esc(row.view)}">Inspect</button>` : ''}
+        ${row.id === 'deferred' && num(row.count) > 0 && state.helpers ? `<button class="button ghost" data-transfer="1">Bulk transfer by id</button>` : ''}
+        ${row.view ? `<button class="button ghost" data-view="${esc(row.view)}"${row.filter ? ` data-filter="${esc(row.filter)}"` : ''}>Inspect</button>` : ''}
       </div>`;
     }).join('');
     $$('#verifyList [data-view]').forEach(button => {
-      button.onclick = () => switchTab(button.dataset.view);
+      button.onclick = () => {
+        if (button.dataset.view === 'deferred') {
+          dFilter.source = button.dataset.filter || '';
+          const srcSel = $('#dSource');
+          if (srcSel) srcSel.value = dFilter.source;
+        }
+        switchTab(button.dataset.view);
+      };
     });
     $$('#verifyList [data-transfer]').forEach(button => {
       button.onclick = async () => {
@@ -926,6 +957,7 @@
       return `<div class="copy">
         <div class="hdr">
           <b>#${num(row.id)}</b>
+          ${row.stable_qn_id ? `<span class="chip">${esc(row.stable_qn_id)}</span>` : ''}
           ${row.book_name ? `<span>${esc(row.book_name)}</span>` : ''}
           ${row.subtopic ? `<span>${esc(row.subtopic)}</span>` : ''}
           ${row.question_number !== null && row.question_number !== undefined ? `<span>Q${esc(row.question_number)}</span>` : ''}
@@ -1439,7 +1471,7 @@
     const params = [];
     if (state.qSearch) {
       params.push(`%${state.qSearch}%`);
-      where.push(`q.question_text ILIKE $${params.length}`);
+      where.push(`(q.question_text ILIKE $${params.length} OR coalesce(q.stable_qn_id, '') ILIKE $${params.length})`);
     }
     if (state.qLevel) {
       params.push(state.qLevel);
@@ -1471,7 +1503,7 @@
       const filter = buildQuestionFilter();
       const totalRow = await sqlOne(`SELECT count(*)::int AS n ${filter.joins} WHERE ${filter.where}`, filter.params);
       const rows = await sql(`
-        SELECT q.id, q.question_number, q.question_text, q.options, q.correct_index,
+        SELECT q.id, q.stable_qn_id, q.question_number, q.question_text, q.options, q.correct_index,
                q.correct_text, q.explanation, q.quality_score::float AS quality_score,
                q.corrected_at, b.book_name, c.chapter_name, l.level_key, f.subtopic,
                (SELECT count(*) FROM questions x
@@ -1572,7 +1604,7 @@
     editor.showModal();
     try {
       const row = await sqlOne(`
-        SELECT q.id, q.question_number, q.question_text, q.options, q.correct_index,
+        SELECT q.id, q.stable_qn_id, q.question_number, q.question_text, q.options, q.correct_index,
                q.correct_text, q.explanation, q.identity_key, q.source_identity,
                q.source_question_key,
                q.raw, b.book_name, f.subtopic, c.id AS chapter_id, c.chapter_name
@@ -2088,7 +2120,98 @@
 
   const DEFERRED_PAGE = 25;
   let dOff = 0, dToken = 0, dLoaded = [];
-  const dFilter = { level: '', chapter: '', q: '' };
+  let dChaptersLoaded = false;
+  const dFilter = { level: '', chapter: '', source: '', q: '' };
+  const dSubtopicCache = new Map();
+  const dSelected = new Map(); // question_id -> chapter_id
+
+  const DEFERRED_MOVE_SQL = `
+    WITH target AS (
+      SELECT id, chapter_id FROM subtopics WHERE id = $1 AND code <> 'mixedqn'
+    ),
+    del_existing AS (
+      DELETE FROM question_subtopics qs
+      USING target t, subtopics cur
+      WHERE qs.question_id = ANY($2::bigint[])
+        AND cur.id = qs.subtopic_id
+        AND cur.code = 'mixedqn'
+        AND cur.chapter_id = t.chapter_id
+        AND EXISTS (
+          SELECT 1 FROM question_subtopics dup
+          WHERE dup.question_id = qs.question_id AND dup.subtopic_id = t.id
+        )
+      RETURNING qs.question_id
+    ),
+    moved AS (
+      UPDATE question_subtopics qs
+      SET subtopic_id = t.id, classified_by = 'manual', confidence = NULL, matched_keywords = NULL
+      FROM target t, subtopics cur
+      WHERE qs.question_id = ANY($2::bigint[])
+        AND qs.subtopic_id = cur.id
+        AND cur.code = 'mixedqn'
+        AND cur.chapter_id = t.chapter_id
+        AND NOT EXISTS (
+          SELECT 1 FROM question_subtopics dup
+          WHERE dup.question_id = qs.question_id AND dup.subtopic_id = t.id
+        )
+      RETURNING qs.question_id
+    )
+    SELECT (SELECT count(*)::int FROM moved) AS moved,
+           (SELECT count(*)::int FROM del_existing) AS deduped`;
+
+  async function getChapterSubtopics(chapterId) {
+    const key = num(chapterId);
+    if (dSubtopicCache.has(key)) return dSubtopicCache.get(key);
+    const subs = await sql(
+      `SELECT id, code, title FROM subtopics WHERE chapter_id = $1 AND code <> 'mixedqn' ORDER BY id`,
+      [key]
+    );
+    dSubtopicCache.set(key, subs);
+    return subs;
+  }
+
+  function fillSubtopicSelect(select, subs) {
+    select.innerHTML = '<option value="">Pick a subtopic…</option>';
+    if (!subs.length) {
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = '(no real subtopics in this chapter)';
+      o.disabled = true; select.appendChild(o);
+      return;
+    }
+    subs.forEach(s => {
+      const o = document.createElement('option');
+      o.value = s.id; o.textContent = `${s.code} — ${s.title || ''}`.trim();
+      select.appendChild(o);
+    });
+  }
+
+  async function updateBatchBar() {
+    const bar = $('#dBatchBar');
+    const count = dSelected.size;
+    if (!count) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    const chapters = Array.from(new Set(dSelected.values()));
+    if (chapters.length > 1) {
+      $('#dBatchLabel').textContent = `${fmt(count)} selected across ${chapters.length} chapters (pick one chapter for batch move)`;
+      $('#dBatchSub').innerHTML = '<option value="">Select questions from one chapter…</option>';
+      $('#dBatchSub').disabled = true;
+      $('#dBatchApply').disabled = true;
+      return;
+    }
+    const chapterId = chapters[0];
+    $('#dBatchLabel').textContent = `${fmt(count)} selected (chapter #${chapterId})`;
+    $('#dBatchSub').disabled = false;
+    $('#dBatchApply').disabled = false;
+    try {
+      const subs = await getChapterSubtopics(chapterId);
+      fillSubtopicSelect($('#dBatchSub'), subs);
+    } catch (error) {
+      status($('#dActionStatus'), error.message, 'bad');
+    }
+  }
 
   async function loadDeferredLevels() {
     const sel = $('#dLevel');
@@ -2101,8 +2224,9 @@
     });
   }
 
-  async function loadDeferredChapters() {
+  async function loadDeferredChapters(force = false) {
     const sel = $('#dChapter');
+    if (!force && dChaptersLoaded && sel.options.length > 1) return;
     const prev = sel.value;
     sel.innerHTML = '<option value="">All chapters</option>';
     const where = dFilter.level ? 'WHERE c.level_id = $1' : '';
@@ -2112,10 +2236,11 @@
                             ${where} ORDER BY l.id, c.id`, params);
     rows.forEach(r => {
       const o = document.createElement('option');
-      o.value = r.id; o.textContent = `${r.level_key} · ${r.chapter_key} ${r.chapter_name || ''}`.trim();
+      o.value = r.id; o.textContent = `${r.level_key} · ${r.chapter_key || ''} ${r.chapter_name || ''}`.trim();
       sel.appendChild(o);
     });
-    if (prev) sel.value = prev;
+    if (prev && rows.some(r => String(r.id) === String(prev))) sel.value = prev;
+    dChaptersLoaded = true;
   }
 
   async function loadDeferred(off) {
@@ -2123,14 +2248,19 @@
     const token = ++dToken;
     const target = $('#dList');
     target.innerHTML = '<div class="empty loading">Loading…</div>';
-    await loadDeferredLevels();
     try {
+      await loadDeferredLevels();
+      await loadDeferredChapters(false);
       const params = [];
-      const where = ['st.code = \'mixedqn\''];
+      const where = ["st.code = 'mixedqn'", 'q.canonical_id IS NULL'];
       if (dFilter.level) { params.push(Number(dFilter.level)); where.push(`c.level_id = $${params.length}`); }
       if (dFilter.chapter) { params.push(Number(dFilter.chapter)); where.push(`c.id = $${params.length}`); }
-      if (dFilter.q) { params.push(`%${dFilter.q}%`); where.push(`q.question_text ILIKE $${params.length}`); }
-      const wsql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+      if (dFilter.source) { params.push(dFilter.source); where.push(`qs.classified_by = $${params.length}`); }
+      if (dFilter.q) {
+        params.push(`%${dFilter.q}%`);
+        where.push(`(q.question_text ILIKE $${params.length} OR coalesce(q.stable_qn_id, '') ILIKE $${params.length})`);
+      }
+      const wsql = 'WHERE ' + where.join(' AND ');
       const countRow = await sqlOne(`SELECT count(*)::int AS n
         FROM question_subtopics qs JOIN subtopics st ON st.id = qs.subtopic_id
         JOIN questions q ON q.id = qs.question_id
@@ -2138,7 +2268,8 @@
         ${wsql}`, params);
       const total = num(countRow.n);
       const rows = await sql(`
-        SELECT qs.question_id, q.question_text, q.options, st.id AS mixed_subtopic,
+        SELECT qs.question_id, q.stable_qn_id, q.question_text, q.options,
+               q.correct_index, q.correct_text, q.explanation, st.id AS mixed_subtopic,
                c.id AS chapter_id, c.chapter_key, c.chapter_name,
                l.level_key, l.label AS level_label, qs.classified_by
         FROM question_subtopics qs JOIN subtopics st ON st.id = qs.subtopic_id
@@ -2154,46 +2285,68 @@
       $('#dPos').textContent = total ? `${dOff + 1}–${Math.min(dOff + DEFERRED_PAGE, total)} of ${fmt(total)}` : '0';
       $('#dPrev').disabled = dOff <= 0;
       $('#dNext').disabled = dOff + DEFERRED_PAGE >= total;
+      $('#dSelectAll').checked = rows.length > 0 && rows.every(r => dSelected.has(num(r.question_id)));
+      await updateBatchBar();
+
       if (!rows.length) {
         target.innerHTML = total ? '<div class="empty">Nothing on this page.</div>' : '<div class="empty">No deferred questions match the filters.</div>';
         return;
       }
-      target.innerHTML = rows.map(r => `
-        <div class="issue" style="flex-direction:column;align-items:stretch;gap:8px" data-qid="${r.question_id}">
-          <div class="row" style="justify-content:space-between">
-            <div>
-              <b>Q${esc(r.question_id)}</b>
-              <span class="muted"> · ${esc(r.level_key)} · ch ${esc(r.chapter_key)} ${esc(r.chapter_name || '')}</span>
+      target.innerHTML = rows.map(r => {
+        const qid = num(r.question_id);
+        const options = Array.isArray(r.options) ? r.options : [];
+        const rightIdx = r.correct_index === null || r.correct_index === undefined ? -1 : num(r.correct_index);
+        const checked = dSelected.has(qid) ? 'checked' : '';
+        const sourceClass = r.classified_by === 'deferred' ? 'warn' : '';
+        return `<article class="def-card" data-qid="${qid}" data-chapter="${num(r.chapter_id)}">
+          <div class="def-head">
+            <div class="def-meta">
+              <input type="checkbox" data-dcheck="${qid}" data-chapter="${num(r.chapter_id)}" aria-label="Select question #${qid}" ${checked}>
+              <b>Q${qid}</b>
+              ${r.stable_qn_id ? `<span class="chip">${esc(r.stable_qn_id)}</span>` : ''}
+              <span class="chip ${sourceClass}">${esc(r.classified_by || 'auto')}</span>
+              <span class="muted">${esc(r.level_key)} · ch ${esc(r.chapter_key || '')} ${esc(r.chapter_name || '')}</span>
             </div>
-            <button class="button ghost" data-classify="${r.question_id}" data-chapter="${r.chapter_id}">Classify…</button>
+            <div class="row">
+              <button class="button ghost tiny" data-edit="${qid}">Edit</button>
+              <button class="button ghost tiny" data-classify="${qid}" data-chapter="${num(r.chapter_id)}">Classify…</button>
+            </div>
           </div>
-          <div class="muted" style="font-size:13px">${esc((r.question_text || '').slice(0, 180))}${(r.question_text || '').length > 180 ? '…' : ''}</div>
-          <div class="row" data-picker="${r.question_id}" hidden>
-            <select data-subpick="${r.question_id}" aria-label="Target subtopic"><option value="">Pick a subtopic…</option></select>
-            <button class="button primary" data-apply="${r.question_id}">Move</button>
-            <button class="button ghost" data-cancel="${r.question_id}">Cancel</button>
+          <div class="stem">${esc(r.question_text || '')}</div>
+          ${options.length ? options.map((opt, i) => `<div class="opt${i === rightIdx ? ' right' : ''}">[${i}] ${esc(opt)}</div>`).join('')
+            : (r.correct_text ? `<div class="muted">Answer: ${esc(r.correct_text)}</div>` : '')}
+          ${r.explanation ? `<div class="exp">${esc(r.explanation)}</div>` : ''}
+          <div class="row" style="margin-top:10px" data-picker="${qid}" hidden>
+            <select class="grow" data-subpick="${qid}" aria-label="Target subtopic"><option value="">Pick a subtopic…</option></select>
+            <button class="button primary tiny" data-apply="${qid}">Move</button>
+            <button class="button ghost tiny" data-cancel="${qid}">Cancel</button>
           </div>
-        </div>`).join('');
+        </article>`;
+      }).join('');
+
+      target.querySelectorAll('[data-dcheck]').forEach(box => {
+        box.onchange = () => {
+          const qid = num(box.dataset.dcheck);
+          if (box.checked) dSelected.set(qid, num(box.dataset.chapter));
+          else dSelected.delete(qid);
+          $('#dSelectAll').checked = dLoaded.length > 0 && dLoaded.every(r => dSelected.has(num(r.question_id)));
+          updateBatchBar();
+        };
+      });
+      target.querySelectorAll('[data-edit]').forEach(btn => {
+        btn.onclick = () => openEditor(num(btn.dataset.edit), () => loadDeferred(dOff));
+      });
       target.querySelectorAll('[data-classify]').forEach(btn => {
         btn.onclick = async () => {
           const qid = btn.dataset.classify;
-          const chapterId = btn.dataset.chapter;
+          const chapterId = num(btn.dataset.chapter);
           const picker = target.querySelector(`[data-picker="${qid}"]`);
           const sel = target.querySelector(`[data-subpick="${qid}"]`);
           picker.hidden = false;
           btn.hidden = true;
           if (sel.options.length <= 1) {
-            const subs = await sql(`SELECT id, code, title FROM subtopics WHERE chapter_id = $1 AND code <> 'mixedqn' ORDER BY id`, [Number(chapterId)]);
-            subs.forEach(s => {
-              const o = document.createElement('option');
-              o.value = s.id; o.textContent = `${s.code} — ${s.title || ''}`.trim();
-              sel.appendChild(o);
-            });
-            if (!subs.length) {
-              const o = document.createElement('option');
-              o.value = ''; o.textContent = '(no real subtopics in this chapter)';
-              o.disabled = true; sel.appendChild(o);
-            }
+            const subs = await getChapterSubtopics(chapterId);
+            fillSubtopicSelect(sel, subs);
           }
         };
       });
@@ -2208,19 +2361,21 @@
       });
       target.querySelectorAll('[data-apply]').forEach(btn => {
         btn.onclick = async () => {
-          const qid = btn.dataset.apply;
+          const qid = num(btn.dataset.apply);
           const sel = target.querySelector(`[data-subpick="${qid}"]`);
           const targetSub = sel.value;
-          if (!targetSub) { alert('Pick a subtopic first.'); return; }
+          if (!targetSub) { status($('#dActionStatus'), 'Pick a subtopic first.', 'bad'); return; }
+          btn.disabled = true;
           try {
-            await ensureReportColumns();
-            await sql(`UPDATE question_subtopics
-                      SET subtopic_id = $1, classified_by = 'manual', confidence = 100
-                      WHERE question_id = $2 AND subtopic_id IN (SELECT id FROM subtopics WHERE code = 'mixedqn')`,
-                      [Number(targetSub), Number(qid)]);
-            status($('#dSummary'), `Moved question ${qid} to subtopic ${targetSub}.`, 'good');
+            const res = await sqlOne(DEFERRED_MOVE_SQL, [Number(targetSub), [qid]]);
+            const count = num(res.moved) + num(res.deduped);
+            dSelected.delete(qid);
+            status($('#dActionStatus'), count ? `Moved question #${qid} to subtopic ${targetSub}.` : `No matching deferred link for #${qid} in that chapter.`, count ? 'good' : 'bad');
             await loadDeferred(dOff);
-          } catch (error) { status($('#dSummary'), error.message, 'bad'); }
+          } catch (error) {
+            btn.disabled = false;
+            status($('#dActionStatus'), error.message, 'bad');
+          }
         };
       });
     } catch (error) {
@@ -2228,24 +2383,62 @@
     }
   }
 
-  $('#dLevel').onchange = event => { dFilter.level = event.target.value; dFilter.chapter = ''; loadDeferredChapters(); loadDeferred(0); };
+  $('#dSelectAll').onchange = event => {
+    const check = event.target.checked;
+    dLoaded.forEach(r => {
+      const qid = num(r.question_id);
+      if (check) dSelected.set(qid, num(r.chapter_id));
+      else dSelected.delete(qid);
+    });
+    $$('#dList [data-dcheck]').forEach(box => { box.checked = check; });
+    updateBatchBar();
+  };
+  $('#dBatchClear').onclick = () => {
+    dSelected.clear();
+    $('#dSelectAll').checked = false;
+    $$('#dList [data-dcheck]').forEach(box => { box.checked = false; });
+    updateBatchBar();
+  };
+  $('#dBatchApply').onclick = async () => {
+    const targetSub = $('#dBatchSub').value;
+    if (!targetSub) { status($('#dActionStatus'), 'Pick a target subtopic first.', 'bad'); return; }
+    const qids = Array.from(dSelected.keys());
+    if (!qids.length) return;
+    const btn = $('#dBatchApply');
+    btn.disabled = true;
+    try {
+      const res = await sqlOne(DEFERRED_MOVE_SQL, [Number(targetSub), qids]);
+      const count = num(res.moved) + num(res.deduped);
+      qids.forEach(id => dSelected.delete(id));
+      status($('#dActionStatus'), `Moved ${fmt(count)} question(s) to subtopic ${targetSub}.`, count ? 'good' : 'bad');
+      await loadDeferred(dOff);
+    } catch (error) {
+      btn.disabled = false;
+      status($('#dActionStatus'), error.message, 'bad');
+    }
+  };
+  $('#dLevel').onchange = event => { dFilter.level = event.target.value; dFilter.chapter = ''; loadDeferredChapters(true); loadDeferred(0); };
   $('#dChapter').onchange = event => { dFilter.chapter = event.target.value; loadDeferred(0); };
+  $('#dSource').onchange = event => { dFilter.source = event.target.value; loadDeferred(0); };
   $('#dSearch').oninput = event => {
     dFilter.q = event.target.value.trim();
     clearTimeout(window._dSearchTimer);
     window._dSearchTimer = setTimeout(() => loadDeferred(0), 300);
   };
   $('#dClear').onclick = () => {
-    dFilter.level = ''; dFilter.chapter = ''; dFilter.q = '';
+    dFilter.level = ''; dFilter.chapter = ''; dFilter.source = ''; dFilter.q = '';
     $('#dLevel').value = '';
     $('#dChapter').value = '';
+    $('#dSource').value = '';
     $('#dSearch').value = '';
-    loadDeferredChapters();
+    dSelected.clear();
+    status($('#dActionStatus'), '');
+    loadDeferredChapters(true);
     loadDeferred(0);
   };
   $('#dPrev').onclick = () => loadDeferred(Math.max(0, dOff - DEFERRED_PAGE));
   $('#dNext').onclick = () => loadDeferred(dOff + DEFERRED_PAGE);
-  $('#dRefresh').onclick = () => { loadDeferredLevels(); loadDeferredChapters(); loadDeferred(dOff); };
+  $('#dRefresh').onclick = () => { dSubtopicCache.clear(); loadDeferredLevels(); loadDeferredChapters(true); loadDeferred(dOff); };
 
   /* ---------------------------------------------------------------- tabs */
 

@@ -1,8 +1,8 @@
 
-CREATE TABLE chapters (id bigserial PRIMARY KEY, chapter_name text, level_id bigint);
+CREATE TABLE chapters (id bigserial PRIMARY KEY, chapter_key text, chapter_name text, level_id bigint);
 CREATE TABLE books (id bigserial PRIMARY KEY, chapter_id bigint REFERENCES chapters(id), book_name text);
 CREATE TABLE files (id bigserial PRIMARY KEY, book_id bigint REFERENCES books(id), subtopic text, file_id text);
-CREATE TABLE subtopics (id bigserial PRIMARY KEY, code text, title text);
+CREATE TABLE subtopics (id bigserial PRIMARY KEY, chapter_id bigint REFERENCES chapters(id), code text, title text);
 CREATE TABLE questions (
     id bigserial PRIMARY KEY,
     question_number integer,
@@ -55,7 +55,7 @@ CREATE TABLE dedupe_review_candidates (
     CHECK (q1_id < q2_id),
     CHECK (status IN ('pending', 'merged', 'rejected'))
 );
-CREATE TABLE levels (id bigserial PRIMARY KEY, level_key text);
+CREATE TABLE levels (id bigserial PRIMARY KEY, level_key text, label text);
 CREATE TABLE applied_corrections (
     uid text NOT NULL, corrected_at timestamptz NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now(), matched_by text,
